@@ -14,7 +14,20 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      # The repository uses SHA-256 object IDs; actions/checkout only handles SHA-1, so clone with git directly.
+      - name: Checkout (SHA-256 repository)
+        shell: pwsh
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          $auth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$env:TOKEN"))
+          git -c "http.extraheader=AUTHORIZATION: basic $auth" clone --no-checkout "https://github.com/${{ github.repository }}" src-repo
+          if ($LASTEXITCODE) { exit 1 }
+          git -C src-repo checkout --quiet "${{ github.sha }}"
+          if ($LASTEXITCODE) { exit 1 }
+          Get-ChildItem -Force src-repo | Move-Item -Destination . -Force
+          Remove-Item src-repo -Force
+          git rev-parse --show-object-format
 
       - uses: actions/setup-python@v5
         with:
