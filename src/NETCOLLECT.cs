@@ -35,15 +35,15 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyTitle("NETCOLLECT")]
 [assembly: System.Reflection.AssemblyProduct("NETCOLLECT")]
 [assembly: System.Reflection.AssemblyDescription("Read-only network collector and topology viewer")]
-[assembly: System.Reflection.AssemblyVersion("3.2.1.0")]
-[assembly: System.Reflection.AssemblyFileVersion("3.2.1.0")]
+[assembly: System.Reflection.AssemblyVersion("3.2.2.0")]
+[assembly: System.Reflection.AssemblyFileVersion("3.2.2.0")]
 
 namespace NetCollect
 {
     // ------------------------------------------------------------------ application / tray
     static class App
     {
-        public const string Version = "3.2.1";
+        public const string Version = "3.2.2";
         public static string ProgramDir, DataDir, Token, SshPath, SshVersion = "";
         public static int Port;
         public static readonly JavaScriptSerializer Json = new JavaScriptSerializer();

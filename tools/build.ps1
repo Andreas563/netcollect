@@ -54,6 +54,9 @@ if (-not $NoSetup) {
   & $iscc /Q "/DAppVer=$Version" "$Root\installer\NETCOLLECT.iss"
   if ($LASTEXITCODE) { throw 'Inno Setup failed' }
   Write-Host '[ok] installer'
+  # the same installer inside a .zip, for networks/browsers that block .exe downloads
+  Compress-Archive -Path "$Root\dist\NETCOLLECT-Setup-$Version.exe" -DestinationPath "$Root\dist\NETCOLLECT-Setup-$Version.zip" -CompressionLevel Optimal -Force
+  Write-Host '[ok] installer zip'
 }
 
 # ---- portable zip (no installation) -------------------------------------------------------------
