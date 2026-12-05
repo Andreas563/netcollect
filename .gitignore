@@ -1,0 +1,11 @@
+/build/
+/dist/
+# never commit collected or customer data
+project.json
+credentials.json
+schedule*.json
+known_hosts
+*.log
+/collected/
+/scans/
+/backups/

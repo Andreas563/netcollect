@@ -1,0 +1,458 @@
+/* ============================== Desktop program: collect via Windows OpenSSH ============================== */
+async function api(path, body) {
+  const r = await fetch(path, { method: body === undefined ? 'GET' : 'POST', headers: { 'X-STP-Token': APP.token, 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const t = await r.text(); let j; try { j = JSON.parse(t); } catch (e) { j = { error: t }; }
+  if (!r.ok) throw new Error((j && j.error) || r.statusText);
+  return j;
+}
+const JOB = { cur: null, snap: null, outSeen: 0, logSeen: 0, log: [], scan: null, emptyBefore: new Set(), info: null, profiles: null };
+const CRED = { pw: '', enable: '', community: '' };   // memory only – never saved
+function appSettings() { P.settings ||= {}; const s = P.settings; s.username ??= ''; s.parallel ??= 6; s.legacy ??= true; s.autoCollect ??= true; s.tryUnknown ??= false; s.saveLogin ??= true; s.sshClient ??= 'auto'; return s; }
+
+/* ---------- saved logins (encrypted by the program with Windows DPAPI; the page only sees user names) ---------- */
+function loadCreds() { if (!APP) return Promise.resolve(); return api('/api/creds').then(c => { JOB.creds = c; }).catch(() => { }); }
+const credFor = ip => (JOB.creds || []).find(c => c.key === ip && ip);
+const defaultCred = () => (JOB.creds || []).find(c => c.key === '');
+function loginLabel(sw) {
+  const c = credFor(sw.ip), d = defaultCred();
+  if (c) return `<span class="badge info">own login</span> ${esc(c.user)}`;
+  if (d) return `<span class="muted">default</span> ${esc(d.user)}`;
+  return '<span class="muted">none saved</span>';
+}
+function loginDialog(sw, after) {
+  if (!sw?.ip) return toast('Set a management IP first.', { err: true });
+  const c = credFor(sw.ip);
+  modal({ title: `Login for ${sw.hostname} (${sw.ip})`, body: `<p class="muted" style="margin-top:0">A login set here is used for this switch instead of the default login – for collecting and for SSH. It is stored encrypted with Windows DPAPI for your Windows user only, and never shown again.</p>
+    <div class="form"><label>Username</label><input type="text" id="lgUser" value="${esc(c?.user || '')}" autocomplete="off">
+    <label>Password</label><input type="password" id="lgPw" placeholder="${c?.hasPassword ? 'saved – leave empty to keep' : ''}" autocomplete="new-password">
+    <label>Enable password</label><input type="password" id="lgEn" placeholder="${c?.hasEnable ? 'saved – leave empty to keep' : 'optional'}" autocomplete="new-password"></div>`,
+    buttons: [...(c ? [{ label: 'Use default login', cls: 'danger', onClick: () => { api('/api/creds', { key: sw.ip, remove: true }).then(x => { JOB.creds = x; refreshAfterCreds(after); }); } }] : []), { label: 'Cancel' },
+      { label: 'Save', cls: 'primary', onClick: bg => {
+        const u = $('#lgUser', bg).value.trim(), pw = $('#lgPw', bg).value, en = $('#lgEn', bg).value;
+        if (!u || (!pw && !c?.hasPassword)) { toast('Username and password are required.', { err: true }); return false; }
+        api('/api/creds', { key: sw.ip, username: u, password: pw, enable: en, keep: true }).then(x => { JOB.creds = x; toast('Login saved (encrypted).'); refreshAfterCreds(after); }).catch(e => toast(esc(e.message), { err: true }));
+      } }] });
+}
+function refreshAfterCreds(after) { if (after) after(); else if (ui.tab === 'topology') renderPanel(); else renderMain(); }
+function openSsh(sw) {
+  if (!sw?.ip) return toast('This device has no management IP – set one in the side panel first.', { err: true });
+  if (APP) {
+    api('/api/ssh', { ip: sw.ip, client: appSettings().sshClient }).then(r => toast(`Opening SSH to ${esc(sw.hostname)} in ${esc(r.client)}…`)).catch(e => toast(esc(e.message), { err: true }));
+  } else {
+    location.href = 'ssh://' + encodeURIComponent(sw.ip);
+    toast(`Opening ssh://${esc(sw.ip)} – handled by SecureCRT or your default SSH app.`);
+  }
+}
+
+/* ---------- unknown switches outside the scanned subnets ---------- */
+function showPendingRogue() {
+  if (!PENDING.length || $('.modal-bg')) return;
+  const list = PENDING.slice();
+  modal({ title: `Unknown switch${list.length > 1 ? 'es' : ''} found via LLDP`, width: 760, body: `<p style="margin-top:0">These switches answer LLDP with BPDUs but are <b>not in the subnets you scan</b> (or have no management address). They may be unmanaged, misconfigured or rogue. Accept to add them to the drawing – marked as unknown.</p>
+    ${APP ? `<p class="muted" style="font-size:12.5px">“Accept &amp; collect” logs in to the accepted switches with the same login as the last run (or their own saved login). Switches without a management IP are added but cannot be collected.</p>` : ''}
+    <div class="tbl-wrap" style="max-height:360px"><table class="t"><thead><tr><th></th><th>Name / chassis</th><th>Mgmt IP</th><th>Seen from</th><th>Site</th></tr></thead><tbody>
+    ${list.map((x, i) => `<tr><td><input type="checkbox" data-rg="${i}" checked></td><td>${esc(x.name)}${x.platform ? `<div class="muted" style="font-size:11.5px">${esc(x.platform)}</div>` : ''}</td><td class="mono">${esc(x.ip || 'unknown')}</td><td>${esc(x.from)} <span class="mono">${esc(x.port)}</span></td><td>${esc(P.sites.find(s => s.id === x.sid)?.name || '')}</td></tr>`).join('')}
+    </tbody></table></div>`,
+    buttons: [{ label: 'Ignore all', cls: 'danger', onClick: () => decideRogue(list, list.map(() => false), true) }, { label: 'Decide later', onClick: () => { PENDING.length = 0; } },
+      { label: 'Accept selected', onClick: bg => decideRogue(list, list.map((_, i) => $(`[data-rg="${i}"]`, bg).checked), false) },
+      ...(APP ? [{ label: 'Accept & collect selected', cls: 'primary', onClick: bg => decideRogue(list, list.map((_, i) => $(`[data-rg="${i}"]`, bg).checked), false, true) }] : [])] });
+}
+function decideRogue(list, picks, ignoreRest, collect) {
+  const touched = new Set();
+  list.forEach((x, i) => {
+    const st = P.sites.find(s => s.id === x.sid); if (!st) return; touched.add(st.id);
+    if (picks[i]) (st.rogueAccepted ||= []).push(x.key); else if (ignoreRest) (st.rogueIgnored ||= []).push(x.key);
+  });
+  PENDING.length = 0;
+  for (const sid of touched) relink(sid);
+  PENDING.length = 0;
+  save(); render();
+  const n = picks.filter(Boolean).length; if (n && !collect) toast(`${n} unknown switch(es) added to the drawing.`);
+  if (collect && n) {
+    const picked = list.filter((_, i) => picks[i]);
+    const bySite = {};
+    for (const x of picked) {
+      const sw = siteSw(x.sid).find(s => rogueKey({ sysName: s.hostname, chassisMac: s.mac }) === x.key || (x.ip && s.ip === x.ip));
+      if (sw && sw.ip) (bySite[x.sid] ||= []).push(sw);
+    }
+    const sids = Object.keys(bySite);
+    if (!sids.length) return toast('None of the accepted switches has a management IP – set one in the side panel to collect them.', { err: true });
+    const keep = P.activeSiteId; P.activeSiteId = sids[0];
+    startCollect(bySite[sids[0]]);
+    P.activeSiteId = keep;
+    const skipped = picked.length - bySite[sids[0]].length;
+    toast(`Collecting ${bySite[sids[0]].length} accepted switch(es) with the last login${skipped ? ` – ${skipped} without IP were only added` : ''}.`);
+  }
+}
+
+function appChrome() {
+  $('#appBtns').innerHTML = `<button class="btn sm" id="btnData" title="Open the folder where projects, collected output, scans and logs are saved">Data folder</button> <button class="btn sm ghost" id="btnQuit" title="Stop NETCOLLECT (also in the tray icon)">Quit</button>`;
+  $('#btnData').onclick = () => api('/api/open', { what: 'data' }).catch(e => toast(esc(e.message), { err: true }));
+  $('#btnQuit').onclick = async () => {
+    if (JOB.cur && JOB.snap?.state === 'running' && !await confirmBox('Quit', 'A job is still running. Quit anyway?', 'Quit', true)) return;
+    save(true); await new Promise(r => setTimeout(r, 400));
+    try { await api('/api/quit', {}); } catch (e) { }
+    document.body.innerHTML = '<div style="padding:40px;font:15px system-ui;color:#d8e0e8">NETCOLLECT has stopped. You can close this window.</div>';
+  };
+  document.title = 'NETCOLLECT';
+  api('/api/info').then(i => { JOB.info = i; if (ui.tab === 'collect') renderMain(); }).catch(() => { });
+  api('/api/profiles').then(p => { JOB.profiles = p; }).catch(() => { });
+  loadCreds();
+  loadSchedule();
+  setTimeout(importPending, 1500); setInterval(importPending, 60000);
+}
+function jobPill() {
+  const s = JOB.snap; if (!s || s.state !== 'running') return '';
+  const lbl = s.type === 'scan' ? `Scanning ${s.done}/${s.total}` : `Collecting ${s.done}/${s.total}`;
+  return `<button class="btn sm on" style="margin-right:8px" onclick="go('collect')" title="Show progress">⟳ ${lbl}</button>`;
+}
+function loadRuns(el) {
+  if (!el) return;
+  api('/api/runs').then(runs => {
+    el.innerHTML = runs.length ? `<table class="ptbl">${runs.slice(0, 12).map(r => `<tr><td>${esc(r.site)}</td><td class="mono">${esc(r.run)}</td><td>${r.files} files</td>
+      <td><button class="btn sm" data-reimp="${esc(r.path)}">Re-import</button> <button class="btn sm ghost" data-openrun="${esc(r.path)}">Folder</button></td></tr>`).join('')}</table>` : 'No collections yet.';
+    $$('[data-reimp]', el).forEach(b => b.onclick = async () => {
+      const files = await api('/api/run/load', { path: b.dataset.reimp });
+      const res = files.map(f => [f.file, importText(f.text, f.file, { useHeaderSite: true })]);
+      for (const s of P.sites) relink(s.id);
+      save(); render(); toast(`Re-imported ${res.length} file(s).`);
+    });
+    $$('[data-openrun]', el).forEach(b => b.onclick = () => api('/api/open', { what: 'collected', path: b.dataset.openrun }));
+  }).catch(e => { el.textContent = e.message; });
+}
+
+function renderCollect(pg) {
+  const s = site(), st = appSettings(), info = JOB.info;
+  const sws = siteSw().filter(x => x.ip);
+  ui.collectSel ||= {};
+  for (const x of sws) if (ui.collectSel[x.id] === undefined && x.kind && x.kind !== 'switch') ui.collectSel[x.id] = false;
+  const snap = JOB.snap && JOB.snap.siteId === s.id ? JOB.snap : null;
+  const running = JOB.snap?.state === 'running';
+  const warn = info && (!info.ssh || !info.conpty);
+  pg.innerHTML = `<h2>Collect · ${esc(s.name)}</h2>
+    <p class="lead">The program logs in with the Windows OpenSSH client, runs <b>read-only</b> show commands only, saves the output in the data folder and updates the drawing as each switch finishes. Closing this window keeps the program running in the tray; use <b>Quit</b> to stop it.</p>
+    ${warn ? `<div class="ins crit"><div class="tt">${!info.ssh ? 'Windows OpenSSH client not found' : 'Pseudo console not available'}</div><div class="dd">${!info.ssh ? 'Install it: Settings → System → Optional features → Add a feature → “OpenSSH Client”, then restart NETCOLLECT.' : 'Windows 10 version 1809 or newer is required.'}</div></div>` : ''}
+    <div class="grid2">
+      <div class="card"><h3>1 · Default login</h3>
+        <p class="muted" style="margin-top:0;font-size:12.5px">Used for every switch that has no login of its own (set those in the list below).</p>
+        <div class="form">
+          <label>Username</label><input type="text" id="cUser" value="${esc(st.username)}" autocomplete="off" spellcheck="false">
+          <label>Password</label><input type="password" id="cPw" value="${esc(CRED.pw)}" placeholder="${defaultCred()?.hasPassword ? 'saved – leave empty to use it' : ''}" autocomplete="new-password">
+          <label>Enable password</label><input type="password" id="cEn" value="${esc(CRED.enable)}" placeholder="only if a switch lands at '>'" autocomplete="new-password">
+          <label>Parallel sessions</label><input type="number" id="cPar" min="1" max="16" value="${st.parallel}" style="width:90px">
+          <label></label><label class="chk"><input type="checkbox" id="cSave" ${st.saveLogin ? 'checked' : ''}>Save as default login (encrypted)</label>
+          <label></label><label class="chk"><input type="checkbox" id="cLegacy" ${st.legacy ? 'checked' : ''}>Allow legacy SSH algorithms (old ProCurve / IOS: SHA-1/MD5, CBC, DH group 1/14)</label>
+          <label>SSH on double-click</label><select id="cSshClient">${[['auto', 'SecureCRT if installed, else Windows OpenSSH'], ['securecrt', 'SecureCRT'], ['openssh', 'Windows OpenSSH console']].map(([k, l]) => `<option value="${k}" ${st.sshClient === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+        </div>
+        <p style="font-size:12.5px;margin:10px 0 4px">${defaultCred() ? `Saved default login: <b>${esc(defaultCred().user)}</b> ${defaultCred().hasPassword ? '· password saved' : ''} <a href="#" id="cForget">forget</a>` : '<span class="muted">No default login saved.</span>'} ${(JOB.creds || []).filter(c => c.key).length ? `· ${(JOB.creds || []).filter(c => c.key).length} switch(es) with their own login` : ''}</p>
+        <p class="muted" style="font-size:12px;margin-bottom:0">Logins are encrypted with Windows DPAPI, so only your Windows user on this PC can read them. The page never gets a saved password back. Set a separate login per switch on the Switches tab or in the side panel. Tip: use a read-only account.</p>
+      </div>
+      <div class="card"><h3>2 · Find switches <span class="muted" style="font-weight:400">(optional)</span></h3>
+        <div class="form">
+          <label>Subnets / ranges</label><textarea id="cNets" rows="3" style="font-family:var(--mono)" placeholder="10.10.0.0/24&#10;10.10.0.1-60">${esc(s.subnets || '')}</textarea>
+          <label>SNMP community</label><input type="password" id="cComm" value="${esc(CRED.community)}" placeholder="optional, read-only v2c – improves vendor detection" autocomplete="off">
+          <label></label><label class="chk"><input type="checkbox" id="cTryUnknown" ${st.tryUnknown ? 'checked' : ''}>Also log in to SSH hosts whose vendor is unknown</label>
+        </div>
+        <div class="row" style="margin-top:10px"><button class="btn" id="cScan" ${running ? 'disabled' : ''}>Scan only</button><button class="btn primary" id="cScanCollect" ${running ? 'disabled' : ''}>Scan &amp; collect</button></div>
+        <p class="muted" style="font-size:12px;margin-bottom:0">TCP/22 sweep, SSH banner, reverse DNS, ARP MAC vendor and optional SNMP sysName/sysDescr. Results are also saved as CSV in <i>scans</i>.</p>
+      </div>
+    </div>
+    ${JOB.scan && JOB.scan.siteId === s.id ? scanResultsHtml() : ''}
+    <div class="card" style="margin-top:16px"><div class="row" style="justify-content:space-between"><h3 style="margin:0">3 · Collect from switches in this site</h3>
+      <div class="row"><span class="muted" id="cSum">${sws.length} with IP</span>
+      <button class="btn" id="cGo" ${running || !sws.length ? 'disabled' : ''}>Collect selected</button>
+      <button class="btn primary" id="cAllBtn" ${running || !sws.length ? 'disabled' : ''} title="All switches with an IP in this site">⟳ Collect all</button>
+      <button class="btn danger" id="cCancel" ${running ? '' : 'disabled'}>Cancel</button></div></div>
+      <div id="cProg" style="margin:10px 0 0"></div>
+      <div class="tbl-wrap" style="margin-top:10px;max-height:420px"><table class="t"><thead><tr><th style="width:28px"><input type="checkbox" id="cAll"></th><th>Hostname</th><th>IP</th><th>Vendor</th><th>Login</th><th>Last collected</th><th>Status</th></tr></thead>
+      <tbody>${sws.map(x => `<tr><td><input type="checkbox" data-csel="${x.id}" ${ui.collectSel[x.id] !== false ? 'checked' : ''}></td><td>${swLink(x)}${x.stub ? ' <span class="badge">LLDP only</span>' : ''}</td><td class="mono">${esc(x.ip)}</td><td>${x.kind && x.kind !== 'switch' ? `<span class="badge">${esc(x.kind)}</span>` : esc(VENDORS[x.vendor] || 'auto-detect')}</td>
+        <td><button class="btn sm ${credFor(x.ip) ? 'on' : ''}" data-clogin="${x.id}" title="Own login for this switch">${credFor(x.ip) ? 'own: ' + esc(credFor(x.ip).user) : 'default'}</button></td>
+        <td>${esc((x.data?.collected || '').replace('T', ' ').slice(0, 16))}</td><td data-cst="${esc(x.ip)}"></td></tr>`).join('') || `<tr><td colspan="7" class="muted" style="padding:16px">No switches with an IP yet – scan a subnet above, add them on the Switches tab, or use the LLDP tab to add neighbours.</td></tr>`}
+      </tbody></table></div>
+      <details style="margin-top:12px" ${ui.logClosed ? '' : 'open'} id="cLogBox"><summary style="cursor:pointer;font-weight:600">Job log <span class="muted" style="font-weight:400">– every switch and command, kept for this site</span> <button class="btn sm ghost" id="cLogClear" style="margin-left:8px">Clear log</button></summary><div id="cLog" class="joblog"></div></details>
+    </div>
+    ${scheduleCardHtml()}
+    <div class="grid2" style="margin-top:16px">
+      <div class="card"><h3>Read-only by design</h3>
+        <p class="muted" style="margin-top:0">Every line sent to a switch passes a guard inside the program. Anything that is not on this list is refused before it reaches the SSH session, and the attempt is logged.</p>
+        <pre class="mono" style="background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:8px 10px;white-space:pre-wrap;font-size:11.5px">${esc((JOB.profiles?.guard || ['loading…']).join('\n'))}</pre>
+        ${JOB.profiles ? `<details><summary class="muted" style="cursor:pointer">Exact commands per vendor</summary>${Object.keys(JOB.profiles.commands).map(v => `<p style="margin:8px 0 2px"><b>${esc(VENDORS[v] || v)}</b></p><div class="mono muted" style="font-size:11.5px">${[...JOB.profiles.paging[v], ...JOB.profiles.commands[v]].map(esc).join('<br>')}</div>`).join('')}</details>` : ''}
+      </div>
+      <div class="card"><h3>Program</h3>
+        <div class="kv"><div>Version</div><div>${esc(APP.version)}</div><div>Data folder</div><div class="mono" style="word-break:break-all">${esc(APP.dataDir)}</div>
+          <div>OpenSSH</div><div class="mono">${esc(info ? (info.ssh ? (info.sshVersion || info.ssh) : 'not found') : '…')}</div></div>
+        <div class="row"><button class="btn sm" onclick="api('/api/open',{what:'data'})">Data folder</button><button class="btn sm" onclick="api('/api/open',{what:'collected'})">Collected output</button><button class="btn sm" onclick="api('/api/open',{what:'logs'})">Logs</button></div>
+        <h3>Privacy</h3>
+        <p class="muted" style="font-size:12.5px;margin:0">Everything stays on this PC: project, collected configurations, scans and logs in the data folder (outside OneDrive), saved logins encrypted with Windows DPAPI, and this window runs in its own local Edge profile without sign-in, sync or online spell-check. The program only talks to the switches you collect from (SSH), SNMP/DNS for a scan, and this window on 127.0.0.1.</p>
+        <h3>Previous collections</h3><div id="runsList" class="muted">Loading…</div>
+      </div>
+    </div>`;
+  loadRuns($('#runsList'));
+  $('#cLogBox').ontoggle = e => { ui.logClosed = !e.target.open; };
+  $('#cLogClear').onclick = e => { e.preventDefault(); s.collectLog = []; save(); paintLog(); };
+  paintCollectStatus(); paintLog();
+  const keep = () => { st.username = $('#cUser').value.trim(); CRED.pw = $('#cPw').value; CRED.enable = $('#cEn').value; CRED.community = $('#cComm').value;
+    st.parallel = Math.max(1, Math.min(16, +$('#cPar').value || 6)); st.legacy = $('#cLegacy').checked; st.tryUnknown = $('#cTryUnknown').checked; s.subnets = $('#cNets').value;
+    st.saveLogin = $('#cSave').checked; st.sshClient = $('#cSshClient').value; save(); };
+  $$('input,textarea,select', pg).forEach(el => { if (['cUser', 'cPw', 'cEn', 'cComm', 'cPar', 'cLegacy', 'cTryUnknown', 'cNets', 'cSave', 'cSshClient'].includes(el.id)) el.onchange = keep; });
+  if ($('#cForget')) $('#cForget').onclick = e => { e.preventDefault(); api('/api/creds', { key: '', remove: true }).then(x => { JOB.creds = x; renderMain(); }); };
+  $$('[data-csel]', pg).forEach(c => c.onchange = () => { ui.collectSel[c.dataset.csel] = c.checked; });
+  $('#cAll').onchange = e => { $$('[data-csel]', pg).forEach(c => { c.checked = e.target.checked; ui.collectSel[c.dataset.csel] = c.checked; }); };
+  bindGoto(pg);
+  $('#cGo').onclick = () => { keep(); startCollect(siteSw().filter(x => x.ip && ui.collectSel[x.id] !== false)); };
+  $('#cAllBtn').onclick = () => { keep(); collectAll(); };
+  $$('[data-clogin]', pg).forEach(b => b.onclick = () => loginDialog(swById(b.dataset.clogin), () => renderMain()));
+  bindScheduleCard(pg);
+  $('#cCancel').onclick = () => JOB.cur && api('/api/cancel', { id: JOB.cur.id });
+  $('#cScan').onclick = () => { keep(); startScan(false); };
+  $('#cScanCollect').onclick = () => { keep(); startScan(true); };
+  bindScanResults(pg);
+  updateCollectView();
+}
+function scanResultsHtml() {
+  const r = JOB.scan;
+  return `<div class="card" style="margin-top:16px"><div class="row" style="justify-content:space-between"><h3 style="margin:0">Scan result · ${r.items.length} SSH host(s)</h3>
+    <div class="row"><button class="btn" id="srAdd">Add selected to site</button><button class="btn primary" id="srAddCollect">Add &amp; collect selected</button><button class="btn ghost" id="srClose">✕</button></div></div>
+    <div class="tbl-wrap" style="margin-top:10px;max-height:360px"><table class="t"><thead><tr><th></th><th>IP</th><th>Name</th><th>Vendor</th><th>Identified by</th><th>SSH banner / sysDescr</th><th>In site</th></tr></thead><tbody>
+    ${r.items.map((x, i) => { const known = siteSw().find(s => s.ip === x.ip); return `<tr><td><input type="checkbox" data-sr="${i}" ${x.checked ? 'checked' : ''}></td><td class="mono">${esc(x.ip)}</td><td>${esc(x.hostname || x.dns || '')}</td>
+      <td><select data-srv="${i}">${[['', 'unknown / auto'], ...Object.entries(VENDORS).filter(([k]) => k !== 'unknown')].map(([k, v]) => `<option value="${k}" ${x.vendor === k ? 'selected' : ''}>${v}</option>`).join('')}</select></td>
+      <td class="muted">${esc(x.how || '')}</td><td class="muted" style="white-space:normal;word-break:break-word;min-width:260px" title="${esc((x.sysdescr || '') + ' ' + (x.banner || ''))}">${esc(x.sysdescr || x.banner || '')}</td><td>${known ? swLink(known) : ''}</td></tr>`; }).join('')}
+    </tbody></table></div></div>`;
+}
+function bindScanResults(pg) {
+  if (!$('#srAdd')) return;
+  const r = JOB.scan;
+  $$('[data-sr]', pg).forEach(c => c.onchange = () => { r.items[+c.dataset.sr].checked = c.checked; });
+  $$('[data-srv]', pg).forEach(c => c.onchange = () => { r.items[+c.dataset.srv].vendor = c.value; });
+  $('#srAdd').onclick = () => { const n = addScanned(r.items.filter(x => x.checked)); toast(`${n.added} added, ${n.updated} updated.`); render(); };
+  $('#srAddCollect').onclick = () => { const sel = r.items.filter(x => x.checked); addScanned(sel); render(); startCollect(sel.map(x => siteSw().find(s => s.ip === x.ip)).filter(Boolean)); };
+  $('#srClose').onclick = () => { JOB.scan = null; renderMain(); };
+}
+function addScanned(items) {
+  const csv = 'hostname,ip,vendor,mac,sysdescr\n' + items.map(x => [x.hostname || x.dns?.split('.')[0] || x.ip, x.ip, x.vendor, x.mac, x.sysdescr].map(v => `"${String(v || '').replace(/"/g, '""')}"`).join(',')).join('\n');
+  const r = importHostsCsv(csv); save(); return r;
+}
+
+async function startScan(andCollect) {
+  const s = site(), st = appSettings();
+  if (!s.subnets.trim()) return toast('Enter at least one subnet, e.g. 10.0.0.0/24', { err: true });
+  if (andCollect && !CRED.pw && !defaultCred()?.hasPassword) return toast('Enter username and password first.', { err: true });
+  try {
+    const r = await api('/api/scan', { siteId: s.id, siteName: s.name, subnets: s.subnets, community: CRED.community });
+    beginJob(r.id, 'scan', s.id, { andCollect });
+  } catch (e) { toast(esc(e.message), { err: true }); }
+}
+async function startCollect(list) {
+  const s = site(), st = appSettings();
+  if (!list.length) return toast('No switches selected (they need an IP address).', { err: true });
+  const hasAny = CRED.pw || defaultCred()?.hasPassword || list.every(x => credFor(x.ip)?.hasPassword);
+  if (!hasAny) { toast('Enter username and password first (or save a login per switch).', { err: true }); if (ui.tab !== 'collect') go('collect'); return; }
+  try {
+    const hosts = list.map(x => ({ hostname: x.hostname, ip: x.ip, vendor: VENDORS[x.vendor] && x.vendor !== 'unknown' ? x.vendor : '' }));
+    const r = await api('/api/collect', { siteId: s.id, siteName: s.name, hosts, username: st.username, password: CRED.pw, enable: CRED.enable, parallel: st.parallel, legacy: st.legacy, save: st.saveLogin && !!CRED.pw });
+    if (st.saveLogin && CRED.pw) setTimeout(loadCreds, 500);
+    JOB.emptyBefore = new Set(P.sites.filter(x => !siteSw(x.id).some(w => w.data)).map(x => x.id));
+    beginJob(r.id, 'collect', s.id, {});
+  } catch (e) { toast(esc(e.message), { err: true }); }
+}
+function beginJob(id, type, siteId, extra) {
+  const st = P.sites.find(s => s.id === siteId);
+  if (st) { st.collectLog ||= []; st.collectLog.push(`=== ${type === 'scan' ? 'Scan' : 'Collect'} started ${new Date().toLocaleString()} ===`); }
+  JOB.cur = { id, type, siteId, ...extra }; JOB.outSeen = 0; JOB.logSeen = 0; JOB.log = []; JOB.snap = { state: 'running', type, done: 0, total: 0, siteId, items: [] };
+  if (ui.tab === 'collect') renderMain(); else renderNav();
+  pollJob();
+}
+async function pollJob() {
+  const cur = JOB.cur; if (!cur) return;
+  let r;
+  try { r = await api(`/api/job?id=${cur.id}&since=${JOB.outSeen}&logSince=${JOB.logSeen}`); }
+  catch (e) { JOB.log.push('poll error: ' + e.message); setTimeout(pollJob, 2500); return; }
+  JOB.snap = r; JOB.log.push(...r.log); JOB.logSeen = r.logCount;
+  const st = P.sites.find(s => s.id === cur.siteId);
+  if (st) {
+    st.collectLog ||= []; st.collectLog.push(...r.log); if (st.collectLog.length > 4000) st.collectLog.splice(0, st.collectLog.length - 4000);
+    st.collectStatus ||= {};
+    if (r.type === 'collect') for (const it of r.items || []) st.collectStatus[it.ip] = { status: it.status, msg: it.msg || '', host: it.hostname || '', at: new Date().toISOString() };
+  }
+  let imported = 0;
+  for (const o of r.outputs || []) {
+    try { importText(o.text, o.file, { siteId: cur.siteId }); imported++; }
+    catch (e) { JOB.log.push(`import of ${o.file} failed: ${e.message}`); console.error(e); }
+  }
+  JOB.outSeen = r.outCount;
+  if (imported) { relink(cur.siteId); save(); }
+  const done = r.state !== 'running';
+  if (done) finishJob(r);
+  refreshLive(imported, done);
+  if (!done) setTimeout(pollJob, 900);
+}
+function finishJob(r) {
+  const cur = JOB.cur;
+  if (cur.type === 'scan') {
+    const st = appSettings();
+    JOB.scan = { siteId: cur.siteId, items: (r.items || []).map(x => ({ ...x, checked: !!x.vendor || st.tryUnknown })) };
+    const n = JOB.scan.items.filter(x => x.checked).length;
+    if (cur.andCollect && r.state === 'done') {
+      const sel = JOB.scan.items.filter(x => x.checked);
+      if (!sel.length) { toast('Scan finished – no switches identified. Tick hosts in the result list to collect them.'); return; }
+      const cs = P.activeSiteId; P.activeSiteId = cur.siteId; addScanned(sel);
+      const list = sel.map(x => siteSw().find(s => s.ip === x.ip)).filter(Boolean);
+      P.activeSiteId = cs;
+      setTimeout(() => { const keep = P.activeSiteId; P.activeSiteId = cur.siteId; startCollect(list); P.activeSiteId = keep; }, 50);
+    } else toast(`Scan finished: ${r.items.length} SSH host(s), ${n} look like switches.`);
+  } else {
+    const ok = (r.items || []).filter(i => i.status === 'done').length, bad = (r.items || []).length - ok;
+    for (const sid of JOB.emptyBefore) if (siteSw(sid).some(s => s.data)) { const keep = P.activeSiteId; P.activeSiteId = sid; autoLayout(true); site()._fitted = false; P.activeSiteId = keep; }
+    for (const s of P.sites) relink(s.id);
+    save();
+    toast(`Collection finished: ${ok} ok${bad ? `, ${bad} not ok – see the status column` : ''}.`, { action: 'Show topology', onAction: () => go('topology'), ms: 8000 });
+    setTimeout(showPendingRogue, 600);
+  }
+}
+function refreshLive(imported, done) {
+  renderNav();
+  if (ui.tab === 'topology') { if (imported || done) { drawTopo(); renderPanel(); } }
+  else if (ui.tab === 'collect') { if (done) renderMain(); else updateCollectView(); }
+  else if (done && ['stp', 'lldp', 'insights'].includes(ui.tab)) renderMain();
+  renderSites();
+}
+function updateCollectView() {
+  const r = JOB.snap; if (!r) return;
+  const prog = $('#cProg');
+  if (prog && r.siteId === site().id) {
+    const pct = r.total ? Math.round(100 * r.done / r.total) : 0;
+    const counts = {}; for (const i of r.items || []) counts[i.status] = (counts[i.status] || 0) + 1;
+    prog.innerHTML = `<div style="display:flex;gap:10px;align-items:center"><div style="flex:1;height:8px;background:var(--panel3);border-radius:4px;overflow:hidden"><div style="height:100%;width:${pct}%;background:var(--accent);transition:width .3s"></div></div>
+      <span class="muted" style="font-size:12px;white-space:nowrap">${r.type === 'scan' ? 'Scan' : 'Collect'} ${esc(r.state)} · ${r.done}/${r.total}${r.type === 'collect' ? ' · ' + Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(', ') : ''}</span></div>`;
+  }
+  paintCollectStatus();
+  paintLog();
+}
+
+/* status column + job log are kept per site (P.sites[].collectStatus / collectLog) until the device is removed */
+function paintCollectStatus() {
+  const st = site(); const map = st.collectStatus || {};
+  const colour = { done: 'var(--green)', failed: 'var(--red)', partial: 'var(--amber)', cancelled: 'var(--dim)', queued: 'var(--dim)' };
+  $$('[data-cst]').forEach(cell => {
+    const it = map[cell.dataset.cst]; if (!it) { cell.innerHTML = '<span class="dim">not collected yet</span>'; return; }
+    cell.innerHTML = `<span style="color:${colour[it.status] || 'var(--blue)'};font-weight:600">${esc(it.status)}</span> <span class="muted">${esc(it.msg || '')}</span>${it.at && !['collecting', 'connecting', 'authenticating', 'detecting', 'enable', 'logged in'].includes(it.status) ? `<div class="dim" style="font-size:11px">${esc(new Date(it.at).toLocaleString())}</div>` : ''}`;
+  });
+}
+function logLineHtml(l) {
+  if (/^===/.test(l)) return `<div class="jl-run">${esc(l)}</div>`;
+  let m = l.match(/^(\d\d:\d\d:\d\d)\s+(.*)$/); const t = m ? m[1] : '', rest = m ? m[2] : l;
+  let h = esc(rest);
+  // "<ip> <host> › <cmd> … done (x s)"
+  h = h.replace(/^(\S+(?: [^›]+?)?) › /, (_, who) => `<span class="jl-host">${who}</span> › `);
+  h = h.replace(/ … done(.*)$/, (_, x) => ` … <span class="jl-ok">done</span><span class="jl-t">${x}</span>`);
+  h = h.replace(/(all \d+ commands done)/, '<span class="jl-ok">$1</span>');
+  h = h.replace(/(FAILED|PARTIAL|failed|authentication failed|timeout[^<]*)/, '<span class="jl-bad">$1</span>');
+  h = h.replace(/(Finished: \d+ ok)/, '<span class="jl-ok">$1</span>');
+  return `<div><span class="jl-t">${t}</span>  ${h}</div>`;
+}
+function paintLog() {
+  const lg = $('#cLog'); if (!lg) return;
+  const lines = (site().collectLog || []).slice(-1500);
+  const atEnd = lg.scrollTop + lg.clientHeight >= lg.scrollHeight - 30;
+  lg.innerHTML = lines.length ? lines.map(logLineHtml).join('') : '<span class="dim">No jobs run for this site yet.</span>';
+  if (atEnd || !lg.dataset.init) { lg.scrollTop = lg.scrollHeight; lg.dataset.init = 1; }
+}
+
+/* ---------- collect all + schedule ---------- */
+function collectAll() {
+  const list = siteSw().filter(x => x.ip && (!x.kind || x.kind === 'switch'));
+  if (!list.length) return toast('No switches with an IP in this site yet.', { err: true });
+  startCollect(list);
+}
+function loadSchedule() { return Promise.all([api('/api/schedule').then(x => { JOB.sched = x; }), api('/api/autostart').then(x => { JOB.autostart = x.on; })]).then(() => { if (ui.tab === 'collect') { const c = $('#schedCard'); if (c) { c.outerHTML = scheduleCardHtml(); bindScheduleCard(document); } } }).catch(() => { }); }
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+function scheduleCardHtml() {
+  const sc = (JOB.sched || []).find(x => x.siteId === site().id) || { enabled: false, mode: 'daily', every: 24, at: '06:00', days: [1, 2, 3, 4, 5] };
+  const hasLogin = defaultCred()?.hasPassword;
+  return `<div class="card" id="schedCard" style="margin-top:16px"><h3>Schedule · collect all switches in “${esc(site().name)}” automatically</h3>
+    <div class="row" style="gap:14px;align-items:center">
+      <label class="chk"><input type="checkbox" id="scOn" ${sc.enabled ? 'checked' : ''}><b>Run automatically</b></label>
+      <select id="scMode"><option value="daily" ${sc.mode === 'daily' ? 'selected' : ''}>Daily at</option><option value="interval" ${sc.mode === 'interval' ? 'selected' : ''}>Every</option></select>
+      <span id="scDaily" style="${sc.mode === 'daily' ? '' : 'display:none'}"><input type="text" id="scAt" value="${esc(sc.at || '06:00')}" style="width:70px;font-family:var(--mono)">
+        ${DAYS.map((d, i) => `<label class="chk" style="margin-left:6px"><input type="checkbox" data-day="${i}" ${(sc.days || []).length === 0 || (sc.days || []).includes(i) ? 'checked' : ''}>${d}</label>`).join('')}</span>
+      <span id="scEvery" style="${sc.mode === 'interval' ? '' : 'display:none'}"><input type="number" id="scHours" min="1" max="168" value="${sc.every || 24}" style="width:70px"> hours</span>
+      <button class="btn primary" id="scSave">Save schedule</button>
+    </div>
+    <p style="font-size:12.5px;margin:10px 0 0">${sc.enabled && sc.next ? `Next run: <b>${esc(new Date(sc.next).toLocaleString())}</b>` : '<span class="muted">Not scheduled.</span>'}${sc.lastRun ? ` · last run ${esc(new Date(sc.lastRun).toLocaleString())} – ${esc(sc.lastResult || '')}` : ''}</p>
+    ${hasLogin ? '' : '<p style="color:var(--amber);font-size:12.5px;margin:6px 0 0">⚠ Scheduled runs use saved logins only – save a default login above (or a login per switch) first.</p>'}
+    <div class="row" style="margin-top:10px"><label class="chk"><input type="checkbox" id="scAuto" ${JOB.autostart ? 'checked' : ''}>Start NETCOLLECT with Windows (in the tray) so schedules also run when this window is closed</label></div>
+    <p class="muted" style="font-size:12px;margin:6px 0 0">Scheduled runs collect every switch with an IP in this site, read-only, with the legacy-algorithm and parallel settings above. Results are added to the drawing and the job log the next time this window is open.</p>
+  </div>`;
+}
+function bindScheduleCard(root) {
+  const m = $('#scMode', root); if (!m) return;
+  m.onchange = () => { $('#scDaily').style.display = m.value === 'daily' ? '' : 'none'; $('#scEvery').style.display = m.value === 'interval' ? '' : 'none'; };
+  $('#scSave').onclick = async () => {
+    const st = appSettings(), s = site();
+    const days = $$('[data-day]').filter(c => c.checked).map(c => +c.dataset.day);
+    if (!/^\d{1,2}:\d{2}$/.test($('#scAt').value.trim())) return toast('Time must be HH:MM, e.g. 06:30', { err: true });
+    try {
+      JOB.sched = await api('/api/schedule', { siteId: s.id, siteName: s.name, enabled: $('#scOn').checked, mode: m.value, at: $('#scAt').value.trim(), days, every: +$('#scHours').value || 24, legacy: st.legacy, parallel: st.parallel });
+      toast($('#scOn').checked ? 'Schedule saved.' : 'Schedule turned off.'); const c = $('#schedCard'); c.outerHTML = scheduleCardHtml(); bindScheduleCard(document);
+    } catch (e) { toast(esc(e.message), { err: true }); }
+  };
+  $('#scAuto').onchange = e => api('/api/autostart', { on: e.target.checked }).then(x => { JOB.autostart = x.on; toast(x.on ? 'NETCOLLECT starts with Windows.' : 'Autostart turned off.'); });
+}
+/** results of scheduled runs (made while this window was closed) are imported here */
+let importingPending = false;
+async function importPending() {
+  if (!APP || importingPending) return;
+  importingPending = true;
+  try {
+    const list = await api('/api/schedule/pending');
+    for (const pr of list) {
+      const st = P.sites.find(s => s.id === pr.siteId);
+      if (st) {
+        const files = await api('/api/run/load', { path: pr.path }).catch(() => []);
+        for (const f of files) { try { importText(f.text, f.file, { siteId: st.id }); } catch (e) { console.error(e); } }
+        relink(st.id);
+        st.collectLog ||= []; st.collectLog.push(`=== Scheduled collection ${new Date(pr.time).toLocaleString()} ===`, ...(pr.log || []));
+        st.collectStatus ||= {}; for (const it of pr.items || []) st.collectStatus[it.ip] = { status: it.status, msg: it.msg || '', host: it.hostname || '', at: pr.time };
+        toast(`Scheduled collection for ${esc(st.name)} imported (${files.length} switch file(s)).`);
+      }
+      await api('/api/schedule/ack', { id: pr.id });
+    }
+    if (list.length) { learnModelNames(); save(); render(); loadSchedule(); }
+  } catch (e) { console.error(e); }
+  importingPending = false;
+}
+
+/* ---------- Collect tab: collector + file import ---------- */
+function renderCollectWithImport(pg) {
+  renderCollect(pg);
+  const d = document.createElement('details'); d.className = 'card'; d.id = 'impDet'; d.style.marginTop = '16px';
+  if (ui.impOpen) d.open = true;
+  d.innerHTML = `<summary style="cursor:pointer;font-weight:650">Import files &amp; SecureCRT output <span class="muted" style="font-weight:400">– collected .txt/.log files, pasted logs, scan CSV, previous runs</span></summary><div id="impBox" style="margin-top:12px"></div>`;
+  pg.appendChild(d);
+  d.ontoggle = () => { ui.impOpen = d.open; };
+  renderImport($('#impBox'));
+  if (ui.impOpen && !ui._impScrolled) { ui._impScrolled = true; setTimeout(() => d.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50); }
+}
+
+/* ---------- ping (ICMP echo from this PC, read-only) ---------- */
+let pingBusy = false;
+async function pingSite(manual) {
+  if (!APP || pingBusy) return;
+  const ips = [...new Set(siteSw().filter(s => s.ip && Parser.isIp(s.ip)).map(s => s.ip))];
+  if (!ips.length) { if (manual) toast('No devices with an IP address in this site.'); return; }
+  pingBusy = true;
+  try {
+    const r = await api('/api/ping', { ips });
+    const now = Date.now(); let ok = 0;
+    for (const [ip, ms] of Object.entries(r.results || {})) { PING[ip] = { ms, t: now }; if (ms >= 0) ok++; }
+    if (ui.tab === 'topology') { drawTopo(); if (manual) renderPanel(); }
+    else if (['switches', 'insights'].includes(ui.tab) && !document.activeElement?.matches('input,select,textarea')) renderMain();
+    renderNav();
+    if (manual) toast(`Ping: ${ok} of ${ips.length} device(s) answered.`, { err: ok < ips.length });
+  } catch (e) { if (manual) toast('Ping failed: ' + e.message, { err: true }); }
+  finally { pingBusy = false; }
+}
+if (APP) {
+  setTimeout(() => { if (setting('autoPing', true)) pingSite(false); }, 2500);
+  setInterval(() => { if (document.visibilityState === 'visible' && setting('autoPing', true)) pingSite(false); }, 60000);
+}

@@ -1,0 +1,847 @@
+/* ============================== UI ============================== */
+function toast(msg, opts = {}) {
+  const t = document.createElement('div'); t.className = 'toast' + (opts.err ? ' err' : '');
+  t.innerHTML = msg + (opts.action ? ` <button class="btn sm" style="margin-left:10px">${esc(opts.action)}</button>` : '');
+  document.body.appendChild(t);
+  if (opts.action) t.querySelector('button').onclick = () => { opts.onAction(); t.remove(); };
+  setTimeout(() => t.remove(), opts.ms || 4200);
+}
+function modal({ title, body, buttons = [{ label: 'Close' }], width }) {
+  const bg = document.createElement('div'); bg.className = 'modal-bg';
+  bg.innerHTML = `<div class="modal" ${width ? `style="width:min(${width}px,95vw)"` : ''}><div class="mh">${esc(title)}</div><div class="mb">${body}</div><div class="mf"></div></div>`;
+  const close = () => bg.remove();
+  const mf = bg.querySelector('.mf');
+  for (const b of buttons) {
+    const el = document.createElement('button'); el.className = 'btn ' + (b.cls || ''); el.textContent = b.label;
+    el.onclick = () => { if (b.onClick && b.onClick(bg) === false) return; close(); };
+    mf.appendChild(el);
+  }
+  bg.addEventListener('mousedown', e => { if (e.target === bg) close(); });
+  document.body.appendChild(bg);
+  const f = bg.querySelector('input,select,textarea'); if (f) setTimeout(() => f.focus(), 30);
+  return { el: bg, close };
+}
+function confirmBox(title, text, okLabel = 'OK', danger) {
+  return new Promise(res => modal({ title, body: `<p style="margin:0">${text}</p>`, buttons: [{ label: 'Cancel', onClick: () => res(false) }, { label: okLabel, cls: danger ? 'danger' : 'primary', onClick: () => res(true) }] }));
+}
+function download(name, content, type = 'text/plain') {
+  const blob = content instanceof Blob ? content : new Blob([content], { type });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+}
+function showFile(name, content, note) {
+  modal({ title: name, width: 860, body: `${note ? `<p class="muted" style="margin-top:0">${note}</p>` : ''}<textarea readonly rows="22" style="white-space:pre">${esc(content)}</textarea>`,
+    buttons: [{ label: 'Copy', onClick: bg => { const ta = bg.querySelector('textarea'); ta.select(); navigator.clipboard?.writeText(content).catch(() => document.execCommand('copy')); toast('Copied to clipboard'); return false; } },
+      { label: 'Download', cls: 'primary', onClick: () => { download(name, content); return false; } }, { label: 'Close' }] });
+}
+const safeName = s => String(s || 'site').replace(/[^\w\- .]+/g, '_').trim().replace(/\s+/g, '-');
+
+/* ---------- shell ---------- */
+const TABS = [['topology', 'Topology'], ['collect', 'Collect'], ['switches', 'Devices'], ['stp', 'Spanning-Tree'], ['ifaces', 'Interfaces'], ['lldp', 'LLDP'], ['insights', 'Insights'], ['export', 'Export']];
+function render() { renderSites(); renderNav(); renderMain(); $('#projName').textContent = P.name; }
+function renderSites() {
+  $('#sites').innerHTML = P.sites.map(s => `<button class="site-tab ${s.id === P.activeSiteId ? 'on' : ''}" data-site="${s.id}" title="Double-click for site settings">${esc(s.name)} <span class="cnt">${siteSw(s.id).filter(x => !x.stub).length}</span></button>`).join('') +
+    `<button class="btn ghost sm" id="addSite" title="Add a site">+ Site</button>`;
+}
+function renderNav() {
+  const ins = analyze(); const c = ins.filter(i => i.sev === 'crit').length, w = ins.filter(i => i.sev === 'warn').length;
+  const insts = siteInstances();
+  $('#nav').innerHTML = TABS.map(([k, l]) => `<button data-tab="${k}" class="${ui.tab === k ? 'on' : ''}">${l}${k === 'switches' ? ` <span class="badge">${siteSw().length}</span>` : ''}${k === 'insights' && (c || w) ? ` <span class="badge ${c ? 'crit' : 'warn'}">${c || w}</span>` : ''}</button>`).join('') +
+    `<span class="spacer"></span>` + (APP ? jobPill() : '') +
+    (insts.length ? `<label class="muted" style="font-size:12px;margin-right:6px">STP instance</label><select id="instSel" style="padding:3px 6px;font-size:12px;margin-right:8px">${insts.map(i => `<option ${i === curInst() ? 'selected' : ''}>${i}</option>`).join('')}</select>` : '') +
+    `<button class="btn ghost sm" id="siteSettings">Site settings</button>`;
+}
+function renderMain() {
+  const m = $('#main');
+  if (ui.tab === 'import') { ui.tab = 'collect'; ui.impOpen = true; }
+  if (!TABS.some(t => t[0] === ui.tab)) ui.tab = 'topology';
+  if (ui.tab === 'topology') return renderTopology(m);
+  m.innerHTML = `<div class="view"><div class="page" id="page"></div></div>`;
+  const pg = $('#page');
+  ({ collect: APP ? renderCollectWithImport : renderImport, ifaces: renderIfaces, switches: renderSwitches, stp: renderStp, lldp: renderLldp, insights: renderInsights, export: renderExport })[ui.tab](pg);
+}
+function go(tab, selId) {
+  ui.tab = tab; if (selId) ui.sel = { type: 'sw', id: selId };
+  render();
+  if (selId && tab === 'topology') { const s = swById(selId); if (s) centerOn(s); }
+}
+
+/* ---------- site management ---------- */
+function siteSettings() {
+  const s = site();
+  modal({ title: 'Site settings', body: `<div class="form"><label>Site name</label><input id="ssName" type="text" value="${esc(s.name)}"><label>Project name</label><input id="ssProj" type="text" value="${esc(P.name)}"><label>Notes</label><textarea id="ssNotes" rows="4" style="font-family:var(--sans)">${esc(s.notes || '')}</textarea></div>`,
+    buttons: [{ label: 'Delete site', cls: 'danger', onClick: () => { deleteSite(); } }, { label: 'Cancel' },
+      { label: 'Save', cls: 'primary', onClick: bg => { s.name = $('#ssName', bg).value.trim() || s.name; P.name = $('#ssProj', bg).value.trim() || P.name; s.notes = $('#ssNotes', bg).value; save(); render(); } }] });
+}
+async function deleteSite() {
+  const s = site();
+  if (!await confirmBox('Delete site', `Delete <b>${esc(s.name)}</b> with ${siteSw(s.id).length} switches and ${siteLinks(s.id).length} cables? This cannot be undone (save the project first if unsure).`, 'Delete', true)) return;
+  P.switches = P.switches.filter(x => x.siteId !== s.id); P.links = P.links.filter(x => x.siteId !== s.id); P.sites = P.sites.filter(x => x.id !== s.id);
+  if (!P.sites.length) P.sites.push(newSite('Site 1'));
+  P.activeSiteId = P.sites[0].id; ui.sel = null; save(); render();
+}
+function addSite() {
+  modal({ title: 'New site', body: `<div class="form"><label>Site name</label><input id="nsName" type="text" placeholder="e.g. Vejle HQ"></div>`,
+    buttons: [{ label: 'Cancel' }, { label: 'Create', cls: 'primary', onClick: bg => { const n = $('#nsName', bg).value.trim(); if (!n) return false; const s = newSite(n); P.sites.push(s); P.activeSiteId = s.id; ui.sel = null; save(); render(); } }] });
+}
+
+/* ---------- switch / link editing ---------- */
+function switchForm(sw = {}) {
+  return `<div class="form">
+    <label>Hostname</label><input id="fHost" type="text" value="${esc(sw.hostname || '')}">
+    <label>Management IP</label><input id="fIp" type="text" value="${esc(sw.ip || '')}" placeholder="10.0.0.10">
+    <label>Vendor</label><select id="fVendor">${Object.entries(VENDORS).map(([k, v]) => `<option value="${k}" ${sw.vendor === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+    <label>Model</label><input id="fModel" type="text" value="${esc(sw.model || '')}">
+    <label>Role</label><select id="fRole">${ROLES.map(r => `<option ${sw.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select>
+    <label>Notes</label><input id="fNotes" type="text" value="${esc(sw.notes || '')}">
+  </div>`;
+}
+function addSwitchDialog(at) {
+  modal({ title: 'Add switch', body: switchForm({ vendor: 'arubacx', role: 'access' }),
+    buttons: [{ label: 'Cancel' }, { label: 'Add', cls: 'primary', onClick: bg => {
+      const h = $('#fHost', bg).value.trim(); if (!h) return false;
+      const v = viewCenter();
+      const sw = { id: uid(), siteId: site().id, hostname: h, ip: $('#fIp', bg).value.trim(), vendor: $('#fVendor', bg).value, model: $('#fModel', bg).value.trim(), role: $('#fRole', bg).value, notes: $('#fNotes', bg).value, x: at?.x ?? v.x, y: at?.y ?? v.y };
+      P.switches.push(sw); ui.sel = { type: 'sw', id: sw.id }; save(); render();
+    } }] });
+}
+async function deleteSwitch(id) {
+  const sw = swById(id); if (!sw) return;
+  if (!await confirmBox('Remove switch', `Remove <b>${esc(sw.hostname)}</b> and its ${neighborsOf(id, sw.siteId).length} cable(s)?`, 'Remove', true)) return;
+  P.switches = P.switches.filter(s => s.id !== id); P.links = P.links.filter(l => l.a.sw !== id && l.b.sw !== id);
+  const st = P.sites.find(x => x.id === sw.siteId); if (st?.collectStatus && sw.ip) delete st.collectStatus[sw.ip];
+  if (ui.sel?.id === id) ui.sel = null; save(); render();
+}
+function portOptions(sw) {
+  const set = new Set();
+  for (const I of Object.values(sw?.data?.stp?.instances || {})) for (const p of Object.values(I.ports)) set.add(p.port);
+  for (const p of Object.values(sw?.data?.ports || {})) set.add(p.name);
+  return [...set].slice(0, 400).map(p => `<option value="${esc(p)}">`).join('');
+}
+function linkDialog(aId, bId, l) {
+  const A = swById(aId), B = swById(bId);
+  modal({ title: l ? 'Edit cable' : 'New cable', body: `<div class="form">
+    <label>${esc(A.hostname)} port</label><input id="lpA" type="text" list="dlA" value="${esc(l?.a.port || '')}" placeholder="e.g. 1/1/49"><datalist id="dlA">${portOptions(A)}</datalist>
+    <label>${esc(B.hostname)} port</label><input id="lpB" type="text" list="dlB" value="${esc(l?.b.port || '')}" placeholder="e.g. Gi1/0/48"><datalist id="dlB">${portOptions(B)}</datalist>
+    <label>Media</label><select id="lMedia">${['', 'Copper', 'Fiber MM', 'Fiber SM', 'DAC', 'Wireless bridge', 'VSX/ISL', 'LAG'].map(m => `<option ${l?.media === m ? 'selected' : ''}>${m}</option>`).join('')}</select>
+    <label>Label</label><input id="lLabel" type="text" value="${esc(l?.label || '')}" placeholder="optional, e.g. 10G uplink">
+  </div>`, buttons: [{ label: 'Cancel' }, { label: l ? 'Save' : 'Add cable', cls: 'primary', onClick: bg => {
+    const x = l || { id: uid(), siteId: site().id, a: { sw: aId }, b: { sw: bId }, bend: null, src: 'manual' };
+    x.a.port = $('#lpA', bg).value.trim(); x.b.port = $('#lpB', bg).value.trim(); x.b.guess = false;
+    x.media = $('#lMedia', bg).value; x.label = $('#lLabel', bg).value.trim();
+    if (!l) P.links.push(x);
+    ui.sel = { type: 'link', id: x.id }; save(); render();
+  } }] });
+}
+
+/* ============================== TOPOLOGY ============================== */
+let drag = null, raf = 0;
+function viewCenter() {
+  const s = site(); const cw = $('#cw'); const r = cw ? cw.getBoundingClientRect() : { width: 1000, height: 700 };
+  return { x: (r.width / 2 - s.view.x) / s.view.k, y: (r.height / 2 - s.view.y) / s.view.k };
+}
+function renderTopology(m) {
+  const s = site(); const insts = siteInstances();
+  m.innerHTML = `<div id="topo">
+    <div class="canvas-wrap" id="cw">
+      <div class="toolbar">
+        <div class="tb-group">
+          <button class="btn sm" id="tbAdd" title="Add a device">＋ Device</button>
+          <button class="btn sm ${ui.linkMode ? 'on' : ''}" id="tbLink" title="Draw a cable: click two switches">⟋ Cable</button>
+          <button class="btn sm" id="tbLayout" title="Arrange as a tree from the root bridge">Auto-layout</button>
+          <button class="btn sm" id="tbFit" title="Zoom to fit">Fit</button>
+          <button class="btn sm" id="tbCols" title="Choose what each device box shows">Columns ▾</button>
+          ${APP ? `<button class="btn sm" id="tbCollectAll" title="Collect all switches with an IP in this site">⟳ Collect all</button><button class="btn sm" id="tbPing" title="Ping every device with an IP in this site (ICMP echo). Devices are also pinged every minute while the window is open.">◉ Ping</button>` : ''}
+        </div>
+        <div class="tb-group">
+          <span class="lbl">Colour</span>
+          <select id="tbColor">${[['stp', 'STP role'], ['tc', 'Topology changes'], ['vendor', 'Vendor'], ['role', 'Device role']].map(([k, l]) => `<option value="${k}" ${ui.colorBy === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          <label class="chk"><input type="checkbox" id="tbPorts" ${ui.showPorts ? 'checked' : ''}>Ports</label>
+          <label class="chk" title="Add access points found via LLDP to the drawing"><input type="checkbox" id="tbAps" ${setting('showAPs', true) ? 'checked' : ''}>Access points</label>
+          <label class="chk"><input type="checkbox" id="tbEnd" ${ui.showEnd ? 'checked' : ''}>Other endpoints</label>
+        </div>
+        <div class="tb-group">
+          <span class="lbl">Map</span>
+          <button class="btn sm" id="tbBg" title="Upload a floor plan / site map image">${s.bg ? 'Replace' : 'Upload'}</button>
+          ${s.bg ? `<button class="btn sm ${ui.bgEdit ? 'on' : ''}" id="tbBgEdit" title="Move and scale the map">${ui.bgEdit ? 'Done' : 'Move map'}</button>
+          <input type="range" id="tbBgOp" min="0.05" max="1" step="0.05" value="${s.bg.opacity}" title="Map opacity" style="width:70px">
+          ${ui.bgEdit ? `<input type="range" id="tbBgScale" min="0.1" max="4" step="0.02" value="${(s.bg.scale || 1)}" title="Map scale" style="width:90px">` : ''}
+          <button class="btn sm ghost" id="tbBgDel" title="Remove map">✕</button>` : ''}
+        </div>
+        <div class="tb-group">
+          <button class="btn sm" id="tbPng">PNG</button><button class="btn sm" id="tbSvg">SVG</button>
+        </div>
+      </div>
+      <svg id="svg" class="${ui.linkMode ? 'linking' : ''}">
+        <style>
+          .hdl{opacity:0;transition:opacity .12s}.lkg:hover .hdl,.lkg.sel .hdl{opacity:1}
+          .nd:hover rect.box{stroke:#5b7088}
+          text{font-family:"Segoe UI",system-ui,Arial,sans-serif}
+          .pl{font-family:Consolas,ui-monospace,monospace;font-size:10.5px;fill:#b9c6d3;paint-order:stroke;stroke:#0e1318;stroke-width:3px}
+        </style>
+        <g id="vp"><g id="gbg"><image id="bgImg" preserveAspectRatio="none"/><rect id="bgEdge" fill="none" stroke="#3fb6a8" stroke-dasharray="8 6" stroke-width="2"/></g><g id="glinks"></g><g id="gend"></g><g id="gnodes"></g></g>
+      </svg>
+      <div class="legend" id="legend"></div>
+      ${ui.linkMode ? `<div class="hint">${ui.linkFrom ? 'Now click the second switch' : 'Click the first switch for the new cable'} · Esc to cancel</div>` : ''}
+      ${ui.bgEdit ? `<div class="hint">Drag to move the map · slider scales it · Done when finished</div>` : ''}
+      ${!siteSw().length ? `<div class="empty"><div class="card"><h3>No devices in “${esc(s.name)}” yet</h3><p class="muted">${APP ? 'Collect from your switches: enter a login and a subnet on the Collect tab and the program finds the switches, reads them (read-only) and draws the topology.' : 'Import the files from the SecureCRT collector, import a scan CSV, or add switches by hand.'} You can also upload a site map first and place devices on it.</p>
+        <div class="row" style="justify-content:center">${APP ? `<button class="btn primary" onclick="go('collect')">Collect switches</button><button class="btn" onclick="ui.impOpen=true;go('collect')">Import files</button>` : `<button class="btn primary" onclick="go('collect')">Import files</button>`}<button class="btn" onclick="addSwitchDialog()">Add device</button><button class="btn" onclick="loadDemo();render()">Load demo site</button></div></div></div>` : ''}
+    </div>
+    <aside class="panel ${ui.sel ? '' : 'closed'}" id="panel"></aside>
+  </div>`;
+  bindTopo();
+  drawTopo();
+  renderPanel();
+  if (!s._fitted && siteSw().length) { s._fitted = true; setTimeout(fit, 0); }
+}
+function bindTopo() {
+  const s = site();
+  $('#tbAdd').onclick = () => addSwitchDialog();
+  $('#tbLink').onclick = () => { ui.linkMode = !ui.linkMode; ui.linkFrom = null; renderTopology($('#main')); };
+  $('#tbLayout').onclick = () => autoLayout();
+  $('#tbFit').onclick = fit;
+  $('#tbCols').onclick = e => columnsMenu(e.target);
+  if ($('#tbCollectAll')) $('#tbCollectAll').onclick = () => collectAll();
+  if ($('#tbPing')) $('#tbPing').onclick = () => pingSite(true);
+  $('#tbColor').onchange = e => { ui.colorBy = e.target.value; drawTopo(); };
+  $('#tbPorts').onchange = e => { ui.showPorts = e.target.checked; drawTopo(); };
+  $('#tbEnd').onchange = e => { ui.showEnd = e.target.checked; drawTopo(); };
+  $('#tbAps').onchange = e => { setShowAPs(e.target.checked); drawTopo(); renderSites(); renderNav(); };
+  $('#tbBg').onclick = () => $('#fileBg').click();
+  if (s.bg) {
+    $('#tbBgEdit').onclick = () => { ui.bgEdit = !ui.bgEdit; renderTopology($('#main')); };
+    $('#tbBgOp').oninput = e => { s.bg.opacity = +e.target.value; drawBg(); save(); };
+    if ($('#tbBgScale')) $('#tbBgScale').oninput = e => { scaleBg(+e.target.value); };
+    $('#tbBgDel').onclick = async () => { if (await confirmBox('Remove map', 'Remove the background map from this site?', 'Remove', true)) { s.bg = null; ui.bgEdit = false; save(); renderTopology($('#main')); } };
+  }
+  $('#tbPng').onclick = () => exportImage('png');
+  $('#tbSvg').onclick = () => exportImage('svg');
+  const svg = $('#svg');
+  svg.addEventListener('pointerdown', onDown);
+  svg.addEventListener('pointermove', onMove);
+  svg.addEventListener('pointerup', onUp);
+  svg.addEventListener('pointercancel', onUp);
+  svg.addEventListener('wheel', onWheel, { passive: false });
+  svg.addEventListener('contextmenu', e => {
+    const n = e.target.closest('[data-node]'), lk = e.target.closest('[data-link]');
+    if (!n && !lk) return;
+    e.preventDefault();
+    if (n) { const sw = swById(n.dataset.node); ui.sel = { type: 'sw', id: sw.id }; drawTopo(); renderPanel(); showCtx(e.clientX, e.clientY, deviceActions(sw), sw.hostname); }
+    else { const l = P.links.find(x => x.id === lk.dataset.link); ui.sel = { type: 'link', id: l.id }; drawTopo(); renderPanel();
+      showCtx(e.clientX, e.clientY, [{ key: 'edit', label: 'Edit ports / label', fn: () => linkDialog(l.a.sw, l.b.sw, l) }, { key: 'str', label: 'Straighten', fn: () => { l.bend = null; save(); drawTopo(); } },
+        { key: 'del', label: 'Delete cable', cls: 'danger', fn: () => { P.links = P.links.filter(x => x !== l); ui.sel = null; save(); drawTopo(); renderPanel(); } }], 'Cable'); }
+  });
+  svg.addEventListener('dblclick', e => {
+    const h = e.target.closest('[data-handle]');
+    if (h) { const l = P.links.find(x => x.id === h.dataset.handle); if (l) { l.bend = null; save(); drawTopo(); } return; }
+    const n = e.target.closest('[data-node]');
+    if (n && !ui.linkMode) { openSsh(swById(n.dataset.node)); return; }
+    if (!n && !ui.bgEdit) { const w = toWorld(e); addSwitchDialog(w); }
+  });
+}
+function toWorld(e) {
+  const r = $('#svg').getBoundingClientRect(); const v = site().view;
+  return { x: (e.clientX - r.left - v.x) / v.k, y: (e.clientY - r.top - v.y) / v.k };
+}
+function onDown(e) {
+  if (e.button !== 0) return;
+  const s = site(); const w = toWorld(e);
+  const h = e.target.closest('[data-handle]'), n = e.target.closest('[data-node]'), lk = e.target.closest('[data-link]');
+  if (ui.linkMode) {
+    if (n) {
+      const id = n.dataset.node;
+      if (!ui.linkFrom) { ui.linkFrom = id; renderTopology($('#main')); }
+      else if (ui.linkFrom !== id) { const a = ui.linkFrom; ui.linkFrom = null; ui.linkMode = false; renderTopology($('#main')); linkDialog(a, id); }
+    }
+    return;
+  }
+  if (h) { const l = P.links.find(x => x.id === h.dataset.handle); drag = { type: 'bend', l, moved: false }; ui.sel = { type: 'link', id: l.id }; }
+  else if (n && !ui.bgEdit) { const sw = swById(n.dataset.node); drag = { type: 'node', sw, ox: w.x - sw.x, oy: w.y - sw.y, moved: false }; }
+  else if (lk && !ui.bgEdit) { ui.sel = { type: 'link', id: lk.dataset.link }; drawTopo(); renderPanel(); return; }
+  else if (ui.bgEdit && s.bg) drag = { type: 'bg', sx: e.clientX, sy: e.clientY, bx: s.bg.x, by: s.bg.y, moved: false };
+  else drag = { type: 'pan', sx: e.clientX, sy: e.clientY, vx: s.view.x, vy: s.view.y, moved: false };
+  $('#svg').setPointerCapture(e.pointerId);
+  if (drag.type === 'pan') $('#svg').classList.add('panning');
+}
+function onMove(e) {
+  if (!drag) return;
+  const s = site(); const w = toWorld(e);
+  if (drag.type === 'node') { const nx = Math.round(w.x - drag.ox), ny = Math.round(w.y - drag.oy); if (Math.abs(nx - drag.sw.x) + Math.abs(ny - drag.sw.y) > 1) drag.moved = true; drag.sw.x = nx; drag.sw.y = ny; }
+  else if (drag.type === 'bend') {
+    const l = drag.l, A = swById(l.a.sw), B = swById(l.b.sw);
+    l.bend = { dx: Math.round(w.x - (A.x + B.x) / 2), dy: Math.round(w.y - (A.y + B.y) / 2) }; drag.moved = true;
+  }
+  else if (drag.type === 'pan') { s.view.x = drag.vx + e.clientX - drag.sx; s.view.y = drag.vy + e.clientY - drag.sy; if (Math.abs(e.clientX - drag.sx) + Math.abs(e.clientY - drag.sy) > 3) drag.moved = true; }
+  else if (drag.type === 'bg') { s.bg.x = drag.bx + (e.clientX - drag.sx) / s.view.k; s.bg.y = drag.by + (e.clientY - drag.sy) / s.view.k; drag.moved = true; }
+  cancelAnimationFrame(raf); raf = requestAnimationFrame(drag.type === 'pan' ? applyView : drag.type === 'bg' ? drawBg : drawTopo);
+}
+function onUp() {
+  if (!drag) return;
+  const d = drag; drag = null; $('#svg')?.classList.remove('panning');
+  if (d.type === 'node' && !d.moved) { ui.sel = { type: 'sw', id: d.sw.id }; drawTopo(); renderPanel(); return; }
+  if (d.type === 'pan' && !d.moved) { if (ui.sel) { ui.sel = null; drawTopo(); renderPanel(); } return; }
+  if (d.type === 'bend') renderPanel();
+  if (d.moved || d.type === 'pan') save();
+}
+function onWheel(e) {
+  e.preventDefault();
+  const s = site(), v = s.view; const r = $('#svg').getBoundingClientRect();
+  const mx = e.clientX - r.left, my = e.clientY - r.top;
+  const k = Math.min(4, Math.max(0.08, v.k * Math.exp(-e.deltaY * 0.0015)));
+  v.x = mx - (mx - v.x) * k / v.k; v.y = my - (my - v.y) * k / v.k; v.k = k;
+  applyView(); clearTimeout(onWheel.t); onWheel.t = setTimeout(save, 400);
+}
+function applyView() { const v = site().view; $('#vp')?.setAttribute('transform', `translate(${v.x},${v.y}) scale(${v.k})`); }
+function drawBg() {
+  const s = site(), img = $('#bgImg'), edge = $('#bgEdge'); if (!img) return;
+  if (!s.bg) { img.setAttribute('width', 0); edge.setAttribute('width', 0); return; }
+  if (img.getAttribute('href') !== s.bg.img) img.setAttribute('href', s.bg.img);
+  for (const el of [img, edge]) { el.setAttribute('x', s.bg.x); el.setAttribute('y', s.bg.y); el.setAttribute('width', s.bg.w * (s.bg.scale || 1)); el.setAttribute('height', s.bg.h * (s.bg.scale || 1)); }
+  img.setAttribute('opacity', s.bg.opacity);
+  edge.style.display = ui.bgEdit ? '' : 'none';
+}
+function scaleBg(k) {
+  const b = site().bg; const old = b.scale || 1;
+  const cx = b.x + b.w * old / 2, cy = b.y + b.h * old / 2;
+  b.scale = k; b.x = cx - b.w * k / 2; b.y = cy - b.h * k / 2; drawBg(); clearTimeout(scaleBg.t); scaleBg.t = setTimeout(save, 400);
+}
+function tcColor(n) {
+  if (n == null) return '#1b242e';
+  const t = Math.min(1, Math.log10(Math.max(1, n)) / 5); // 1 → 100k
+  const a = [27, 58, 52], b = [227, 168, 63], c = [205, 64, 58];
+  const mix = (x, y, f) => x.map((v, i) => Math.round(v + (y[i] - v) * f));
+  const col = t < 0.6 ? mix(a, b, t / 0.6) : mix(b, c, (t - 0.6) / 0.4);
+  return `rgb(${col.join(',')})`;
+}
+const ROLECOL = { core: '#3a2f5c', distribution: '#1d3a57', access: '#1b3a33', other: '#262f3a' };
+function drawTopo() {
+  if (!$('#svg')) return;
+  applyView(); drawBg();
+  const id = curInst(); const sws = siteSw(); const links = allLinks(); const R = rootInfo();
+  const sel = ui.sel;
+  // ---- links
+  const groups = {};
+  for (const l of links) { const k = [l.a.sw, l.b.sw].sort().join('|'); (groups[k] ||= []).push(l); }
+  let L = '';
+  const ends = [];
+  for (const l of links) {
+    const A = swById(l.a.sw), B = swById(l.b.sw); if (!A || !B) continue;
+    const g = groups[[l.a.sw, l.b.sw].sort().join('|')]; const idx = g.indexOf(l), n = g.length;
+    const mx = (A.x + B.x) / 2, my = (A.y + B.y) / 2, dx = B.x - A.x, dy = B.y - A.y, len = Math.hypot(dx, dy) || 1;
+    const off = (idx - (n - 1) / 2) * 30 * (A.id < B.id ? 1 : -1);
+    const hx = l.bend ? mx + l.bend.dx : mx - dy / len * off, hy = l.bend ? my + l.bend.dy : my + dx / len * off;
+    const cx = 2 * hx - mx, cy = 2 * hy - my;
+    const pa = stpPort(A, l.a.port, id), pb = stpPort(B, l.b.port, id);
+    const blocked = [pa, pb].some(p => p && (['Alternate', 'Backup'].includes(p.role) || ['Blocking', 'Broken'].includes(p.state)));
+    const down = [pa, pb].some(p => p && (p.state === 'Down' || p.role === 'Disabled'));
+    const known = pa || pb;
+    let col = known ? (blocked ? '#e5574f' : down ? '#5f6f80' : '#3fb6a8') : '#6b7785';
+    let width = 2.2;
+    if (ui.colorBy === 'tc') { const t = Math.max(pa?.tcnRx || 0, pb?.tcnRx || 0, pa?.tcnTx || 0, pb?.tcnTx || 0); width = 1.5 + Math.min(7, Math.log10(1 + t) * 1.4); if (t > 0) col = tcColor(t); }
+    if (l.src === 'l3') { col = '#a07be0'; width = 1.4; }
+    const dash = l.src === 'l3' ? '2 5' : blocked ? '7 6' : (!known || A.stub || B.stub || l.b.guess) ? '3 5' : down ? '2 4' : '';
+    const isSel = sel?.type === 'link' && sel.id === l.id;
+    const d = `M${A.x},${A.y} Q${cx},${cy} ${B.x},${B.y}`;
+    L += `<g class="lkg ${isSel ? 'sel' : ''}" data-link="${l.id}">
+      <path d="${d}" stroke="transparent" stroke-width="14" fill="none"/>
+      ${isSel ? `<path d="${d}" stroke="#3fb6a8" stroke-opacity=".35" stroke-width="${width + 7}" fill="none"/>` : ''}
+      <path d="${d}" stroke="${col}" stroke-width="${width}" fill="none" ${dash ? `stroke-dasharray="${dash}"` : ''} stroke-linecap="round"/>
+      ${l.label || l.media ? `<text x="${hx}" y="${hy - 9}" text-anchor="middle" class="pl" style="fill:#8a9aab">${esc(l.label || l.media)}</text>` : ''}
+      <circle class="hdl" data-handle="${l.id}" cx="${hx}" cy="${hy}" r="6" fill="#0e1318" stroke="#3fb6a8" stroke-width="2" style="cursor:move"><title>Drag to bend the cable · double-click to straighten</title></circle>
+    </g>`;
+    ends.push([A, l.a.port, pa, cx, cy], [B, l.b.port, pb, cx, cy]);
+  }
+  // port labels / role markers on top of links
+  let E = '';
+  for (const [S, port, p, cx, cy] of ends) {
+    let ux = cx - S.x, uy = cy - S.y; const ul = Math.hypot(ux, uy) || 1; ux /= ul; uy /= ul;
+    const t = Math.min((nodeW(S) / 2) / Math.max(Math.abs(ux), 1e-6), (nodeH(S) / 2) / Math.max(Math.abs(uy), 1e-6));
+    const r = p?.role; const letter = r === 'Root' ? 'R' : r === 'Designated' ? 'D' : r === 'Alternate' ? 'A' : r === 'Backup' ? 'B' : '';
+    if (letter) {
+      const fx = S.x + ux * (t + 9), fy = S.y + uy * (t + 9);
+      const fill = letter === 'R' ? '#e3a83f' : letter === 'D' ? '#2a8c81' : '#e5574f';
+      E += `<g><circle cx="${fx}" cy="${fy}" r="7.5" fill="${fill}" stroke="#0e1318" stroke-width="1.5"/><text x="${fx}" y="${fy + 3.6}" text-anchor="middle" font-size="10" font-weight="700" fill="#0e1318">${letter}</text><title>${esc(S.hostname)} ${esc(port)}: ${r} / ${p.state}${p.tcnRx != null ? `\nTCN rx ${fmtN(p.tcnRx)} / tx ${fmtN(p.tcnTx)}` : ''}</title></g>`;
+    }
+    if (ui.showPorts && port) {
+      const side = Math.abs(ux) > Math.abs(uy) ? -1 : 1; // nudge label off the cable
+      const lx = S.x + ux * (t + (letter ? 30 : 16)) + (-uy) * 11 * side, ly = S.y + uy * (t + (letter ? 30 : 16)) + ux * 11 * side + 3.5;
+      E += `<text x="${lx}" y="${ly}" text-anchor="middle" class="pl">${esc(port)}</text>`;
+    }
+  }
+  // endpoints
+  let EP = '';
+  if (ui.showEnd) {
+    for (const S of sws) {
+      if (!S.data?.lldp) continue;
+      const linked = new Set(neighborsOf(S.id).map(x => normPort(x.me.port)));
+      const list = S.data.lldp.filter(n => !linked.has(n.key) && !looksLikeSwitchNeighbor(S, n)).slice(0, 24);
+      list.forEach((n, i) => {
+        const a = (25 + 130 * (i + 0.5) / list.length) * Math.PI / 180;
+        const x = S.x + Math.cos(a) * (130 + (i % 2) * 34), y = S.y + Math.sin(a) * (95 + (i % 2) * 30);
+        const nm = n.sysName || n.chassis || n.portId || '?';
+        EP += `<line x1="${S.x}" y1="${S.y}" x2="${x}" y2="${y}" stroke="#36475a" stroke-width="1"/><circle cx="${x}" cy="${y}" r="5" fill="#4c9be8" stroke="#0e1318"/><text x="${x}" y="${y + 15}" text-anchor="middle" font-size="9.5" fill="#8a9aab">${esc(nm)}</text><title>${esc(S.hostname)} ${esc(n.local)} → ${esc(nm)} ${esc(n.portId || '')}${n.mgmt ? ' ' + esc(n.mgmt) : ''}</title>`;
+      });
+    }
+  }
+  // ---- nodes
+  let N = '';
+  for (const S of sws) {
+    const I = inst(S, id); const isRoot = R.sw?.id === S.id;
+    const isSel = (sel?.type === 'sw' && sel.id === S.id) || ui.linkFrom === S.id;
+    const kind = S.kind || 'switch';
+    const W = nodeW(S);
+    let fill = '#1b242e';
+    if (kind === 'firewall') fill = '#3a1f26';
+    else if (kind === 'router') fill = '#2a2440';
+    else if (kind === 'ap') fill = '#16283a';
+    else if (ui.colorBy === 'tc') fill = tcColor(I?.tcCount);
+    else if (ui.colorBy === 'vendor') fill = VCOLOR[S.vendor || ''] + '33';
+    else if (ui.colorBy === 'role') fill = ROLECOL[S.role] || ROLECOL.other;
+    else if (ui.colorBy === 'stp') fill = isRoot ? '#3a3015' : I && Object.values(I.ports).some(p => ['Alternate', 'Backup'].includes(p.role)) ? '#2c1d1f' : '#1b242e';
+    const stroke = isSel ? '#3fb6a8' : isRoot ? '#e3a83f' : S.rogue ? '#e5574f' : kind === 'firewall' ? '#c2566b' : kind === 'router' ? '#a07be0' : kind === 'ap' ? '#4c9be8' : S.stub ? '#5f6f80' : '#36475a';
+    const lines = nodeLines(S, I); const H = nodeH(S);
+    const x = S.x - W / 2, y = S.y - H / 2;
+    const tag = kind === 'firewall' ? 'FIREWALL' : kind === 'router' ? 'ROUTER / GW' : S.rogue ? 'UNKNOWN' : S.data?.l3?.isL3 ? 'L3' : '';
+    const tagCol = kind === 'firewall' ? '#c2566b' : kind === 'router' ? '#a07be0' : S.rogue ? '#e5574f' : '#4c9be8';
+    N += `<g class="nd" data-node="${S.id}" transform="translate(${x},${y})" style="cursor:${ui.linkMode ? 'crosshair' : 'grab'}" ${S.stub ? 'opacity=".85"' : ''}>
+      <rect class="box" width="${W}" height="${H}" rx="${kind === 'switch' ? 8 : 18}" fill="${fill}" stroke="${stroke}" stroke-width="${isSel || isRoot || S.rogue ? 2.2 : 1.2}" ${S.stub || S.rogue ? 'stroke-dasharray="5 4"' : ''}/>
+      ${kind === 'switch' ? `<rect x="0" y="0" width="5" height="${H}" rx="2" fill="${VCOLOR[S.vendor || '']}"/>` : ''}
+      <g transform="translate(${kind === 'switch' ? 12 : 9},14)">${nodeIcon(kind, kind === 'switch' ? (VCOLOR[S.vendor || ''] || '#8a9aab') : null)}</g>
+      <text x="46" y="19" font-size="12.5" font-weight="650" fill="#e6edf3">${esc(lines[0])}</text>
+      ${lines.slice(1).map((l, i) => `<text x="46" y="${34 + i * 15}" font-size="${i ? 10 : 10.5}" fill="${i ? '#6f8193' : '#8a9aab'}">${esc(l)}</text>`).join('')}
+      ${tag ? `<g transform="translate(${isRoot || I?.tcCount >= 1000 ? W - 30 - tag.length * 6.6 - 22 : W - tag.length * 6.6 - 14},-9)"><rect width="${tag.length * 6.6 + 12}" height="17" rx="8.5" fill="${tagCol}"/><text x="${(tag.length * 6.6 + 12) / 2}" y="12.5" text-anchor="middle" font-size="10" font-weight="800" fill="#0e1318">${tag}</text></g>` : ''}
+      ${isRoot ? `<g transform="translate(${W - 22},-9)"><rect width="30" height="17" rx="8.5" fill="#e3a83f"/><text x="15" y="12.5" text-anchor="middle" font-size="10" font-weight="800" fill="#0e1318">ROOT</text></g>` : ''}
+      ${S.ip && PING[S.ip] ? `<circle cx="${W - 11}" cy="${H - 11}" r="4.5" fill="${PING[S.ip].ms >= 0 ? '#3fcf8e' : '#e5574f'}" stroke="#0e1318" stroke-width="1.5"><title>${PING[S.ip].ms >= 0 ? 'Ping ' + PING[S.ip].ms + ' ms' : 'No ping reply'} (${new Date(PING[S.ip].t).toLocaleTimeString()})</title></circle>` : ''}
+      ${driftInfo(S)?.bad ? `<g transform="translate(-8,${H - 9})"><rect width="58" height="17" rx="8.5" fill="#e5574f"/><text x="29" y="12.5" text-anchor="middle" font-size="10" font-weight="800" fill="#0e1318">⏱ CLOCK</text><title>Clock is ${fmtSec(driftInfo(S).sec).trim()} off</title></g>` : ''}
+      ${ifBad(S).length ? `<g transform="translate(-8,-9)"><rect width="${String(ifBad(S).length).length * 7 + 26}" height="17" rx="8.5" fill="${ifBad(S).some(o => o.sev === 'crit') ? '#e5574f' : '#c98a2b'}"/><text x="${(String(ifBad(S).length).length * 7 + 26) / 2}" y="12.5" text-anchor="middle" font-size="10" font-weight="800" fill="#0e1318">⚠ ${ifBad(S).length}</text><title>${ifBad(S).length} interface(s) need attention</title></g>` : ''}
+      ${I?.tcCount >= 1000 && !isRoot ? `<g transform="translate(${W - 30},-9)"><rect width="38" height="17" rx="8.5" fill="${I.tcCount >= 10000 ? '#e5574f' : '#c98a2b'}"/><text x="19" y="12.5" text-anchor="middle" font-size="10" font-weight="700" fill="#0e1318">${fmtK(I.tcCount)}</text></g>` : ''}
+      <title>${esc(S.hostname)}${S.ip ? '\n' + esc(S.ip) : ''}${I ? `\nRoot port: ${I.rootPort || (isRoot ? '(root)' : '–')}\nTC: ${fmtN(I.tcCount)}` : ''}${S.ip ? '\nDouble-click to open an SSH session' : ''}</title>
+    </g>`;
+  }
+  $('#glinks').innerHTML = L; $('#gend').innerHTML = EP + E; $('#gnodes').innerHTML = N;
+  // legend
+  const lg = $('#legend');
+  if (lg) lg.innerHTML = `<span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="#3fb6a8" stroke-width="2.5"/></svg>Forwarding</span>
+    <span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="#e5574f" stroke-width="2.5" stroke-dasharray="6 4"/></svg>Blocking</span>
+    <span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="#6b7785" stroke-width="2" stroke-dasharray="3 4"/></svg>No STP data / guessed port</span>
+    <span><b style="color:#e3a83f">R</b> root port</span><span><b style="color:#3fb6a8">D</b> designated</span><span><b style="color:#e5574f">A</b> alternate</span>
+    <span class="dim">Instance ${esc(id)}${R.mac ? ' · root ' + esc(R.sw ? R.sw.hostname : R.mac) : ''}</span>`;
+}
+function bbox() {
+  const sws = siteSw(); const s = site();
+  if (!sws.length && !s.bg) return null;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const S of sws) { const W = nodeW(S), H = nodeH(S); x0 = Math.min(x0, S.x - W / 2 - 40); y0 = Math.min(y0, S.y - H / 2 - 40); x1 = Math.max(x1, S.x + W / 2 + 40); y1 = Math.max(y1, S.y + H / 2 + (ui.showEnd ? 150 : 40)); }
+  if (s.bg && (!sws.length || ui.bgEdit)) { const k = s.bg.scale || 1; x0 = Math.min(x0, s.bg.x); y0 = Math.min(y0, s.bg.y); x1 = Math.max(x1, s.bg.x + s.bg.w * k); y1 = Math.max(y1, s.bg.y + s.bg.h * k); }
+  return { x0, y0, x1, y1 };
+}
+function fit() {
+  const b = bbox(); const svg = $('#svg'); if (!b || !svg) return;
+  const r = svg.getBoundingClientRect(); const v = site().view;
+  const k = Math.min(2, Math.max(0.08, Math.min((r.width - 40) / (b.x1 - b.x0), (r.height - 90) / (b.y1 - b.y0))));
+  v.k = k; v.x = (r.width - (b.x1 - b.x0) * k) / 2 - b.x0 * k; v.y = 60 + (r.height - 70 - (b.y1 - b.y0) * k) / 2 - b.y0 * k;
+  applyView(); save();
+}
+function centerOn(sw) {
+  const svg = $('#svg'); if (!svg) return; const r = svg.getBoundingClientRect(); const v = site().view;
+  v.x = r.width / 2 - sw.x * v.k; v.y = r.height / 2 - sw.y * v.k; applyView();
+}
+function autoLayout(silent) {
+  const sws = siteSw(); if (!sws.length) return;
+  const before = sws.map(s => [s.id, s.x, s.y]);
+  const { depth, start } = depthMap();
+  const levels = {};
+  const placedY = {};
+  for (const s of sws) { const d = depth[s.id]; const key = d == null ? 99 : d; (levels[key] ||= []).push(s); }
+  const keys = Object.keys(levels).map(Number).sort((a, b) => a - b);
+  const xs = {};
+  const gapX = Math.max(225, Math.max(...sws.map(nodeW)) + 40), gapY = Math.max(165, Math.max(...sws.map(nodeH)) + 100);
+  keys.forEach((k, li) => {
+    let row = levels[k];
+    if (li > 0) {
+      const bary = s => { const ns = neighborsOf(s.id).map(x => xs[x.other.sw]).filter(v => v != null); return ns.length ? ns.reduce((a, b) => a + b, 0) / ns.length : 1e9; };
+      row = row.map(s => [s, bary(s)]).sort((a, b) => a[1] - b[1] || a[0].hostname.localeCompare(b[0].hostname)).map(a => a[0]);
+    } else row.sort((a, b) => (a === start ? -1 : b === start ? 1 : a.hostname.localeCompare(b.hostname)));
+    const perRow = k === 99 ? 8 : 12;
+    row.forEach((s, i) => {
+      const sub = Math.floor(i / perRow), j = i % perRow, cnt = Math.min(perRow, row.length - sub * perRow);
+      s.x = Math.round((j - (cnt - 1) / 2) * gapX); s.y = Math.round((li + sub * 0.55) * gapY + (k === 99 ? 60 : 0)); xs[s.id] = s.x;
+    });
+  });
+  for (const l of siteLinks()) l.bend = null;
+  save(); drawTopo(); fit();
+  if (silent === true) return;
+  toast('Arranged from the root bridge downward.', { action: 'Undo', onAction: () => { for (const [id, x, y] of before) { const s = swById(id); if (s) { s.x = x; s.y = y; } } save(); drawTopo(); } });
+}
+function exportSvgString() {
+  const b = bbox() || { x0: 0, y0: 0, x1: 800, y1: 600 };
+  const w = Math.round(b.x1 - b.x0), h = Math.round(b.y1 - b.y0);
+  const style = $('#svg style').outerHTML;
+  const inner = $('#vp').innerHTML.replace(/<rect id="bgEdge"[^>]*>(<\/rect>)?/, '');
+  return { w, h, svg: `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="${b.x0} ${b.y0} ${w} ${h}" width="${w}" height="${h}">${style}<rect x="${b.x0}" y="${b.y0}" width="${w}" height="${h}" fill="#0e1318"/>${inner}<text x="${b.x0 + 12}" y="${b.y1 - 12}" font-size="12" fill="#5f6f80">${esc(P.name)} · ${esc(site().name)} · ${esc(curInst())} · ${new Date().toLocaleString()}</text></svg>` };
+}
+function exportImage(kind) {
+  const { w, h, svg } = exportSvgString();
+  const name = `${safeName(site().name)}-topology`;
+  if (kind === 'svg') return download(name + '.svg', svg, 'image/svg+xml');
+  const img = new Image(); const k = Math.min(2, 8000 / Math.max(w, h));
+  img.onload = () => {
+    const c = document.createElement('canvas'); c.width = w * k; c.height = h * k;
+    const ctx = c.getContext('2d'); ctx.scale(k, k); ctx.drawImage(img, 0, 0);
+    c.toBlob(bl => download(name + '.png', bl), 'image/png');
+  };
+  img.onerror = () => toast('PNG export failed in this browser – use SVG.', { err: true });
+  img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+}
+function loadBgFile(file) {
+  const rd = new FileReader();
+  rd.onload = () => {
+    const im = new Image();
+    im.onload = () => {
+      let src = rd.result; let W = im.naturalWidth, H = im.naturalHeight;
+      const max = 2600;
+      if (W > max || H > max || file.size > 1.5e6) {
+        const f = Math.min(1, max / Math.max(W, H)); const c = document.createElement('canvas'); c.width = Math.round(W * f); c.height = Math.round(H * f);
+        const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); ctx.drawImage(im, 0, 0, c.width, c.height);
+        src = c.toDataURL('image/jpeg', 0.85); W = c.width; H = c.height;
+      }
+      const s = site(); const b = bbox(); const w = 1800, hgt = Math.round(1800 * H / W);
+      const cx = b ? (b.x0 + b.x1) / 2 : 400, cy = b ? (b.y0 + b.y1) / 2 : 300;
+      s.bg = { img: src, x: cx - w / 2, y: cy - hgt / 2, w, h: hgt, scale: 1, opacity: 0.45 };
+      ui.bgEdit = true; save(); renderTopology($('#main')); setTimeout(fit, 0);
+      toast('Map added. Drag it into place, scale it with the slider, then press Done.');
+    };
+    im.src = rd.result;
+  };
+  rd.readAsDataURL(file);
+}
+
+/* ---------- side panel ---------- */
+function renderPanel() {
+  const el = $('#panel'); if (!el) return;
+  const sel = ui.sel;
+  if (!sel) { el.classList.add('closed'); el.innerHTML = ''; return; }
+  el.classList.remove('closed');
+  if (setting('panelW', 0)) el.style.width = setting('panelW', 0) + 'px';
+  if (sel.type === 'sw') return panelSwitch(el, swById(sel.id));
+  if (sel.type === 'link') return panelLink(el, P.links.find(l => l.id === sel.id));
+}
+/* panel sections: collapsible and re-orderable; order and open/closed state are remembered */
+const PANEL_SECTIONS = ['findings', 'details', 'stp', 'ifaces', 'ports', 'l3', 'lldp'];
+const SEC_COLOR = { findings: '#e5574f', details: '#6b8db5', stp: '#e3a83f', ports: '#3fb6a8', ifaces: '#4c9be8', l3: '#a07be0', lldp: '#4fbf73' };
+function panelOrder() {
+  let o = setting('panelOrder', []);
+  // v3: Interfaces moved above Spanning-tree ports
+  if (!setting('panelOrderV3', false) && o.indexOf('ports') >= 0 && o.indexOf('ifaces') > o.indexOf('ports')) { o = o.filter(k => k !== 'ifaces'); o.splice(o.indexOf('ports'), 0, 'ifaces'); P.settings ||= {}; P.settings.panelOrder = o; P.settings.panelOrderV3 = true; }
+   return [...o.filter(k => PANEL_SECTIONS.includes(k)), ...PANEL_SECTIONS.filter(k => !o.includes(k))]; }
+function secOpen(key, def) { const c = setting('panelOpen', {}); return c[key] ?? def; }
+function secHtml(key, okey, title, badge, body, def) {
+  const open = secOpen(okey, def);
+  return `<div class="psec" data-psec="${key}" style="--sc:${SEC_COLOR[key]}">
+    <div class="psec-h" draggable="true" data-ptoggle="${okey}" title="Click to ${open ? 'collapse' : 'expand'} · drag to move"><span class="grip">⠿</span><span class="caret">${open ? '▾' : '▸'}</span><span class="pt">${title}</span><span class="pb">${badge || ''}</span></div>
+    ${open ? `<div class="psec-b">${body}</div>` : ''}</div>`;
+}
+function deviceActions(sw) {
+  const acts = [];
+  if (sw.ip) acts.push({ key: 'ssh', label: 'SSH', cls: 'primary', title: 'Open an SSH session (also: double-click)', fn: () => openSsh(sw) });
+  if (APP && sw.ip && (!sw.kind || sw.kind === 'switch')) acts.push({ key: 'collect', label: 'Collect now', title: 'Read this switch again (read-only)', fn: () => { const keep = P.activeSiteId; P.activeSiteId = sw.siteId; startCollect([sw]); P.activeSiteId = keep; } });
+  if (APP && sw.ip) acts.push({ key: 'login', label: 'Login…', title: 'Own login for this device', fn: () => loginDialog(sw) });
+  acts.push({ key: 'cable', label: 'Cable from here', fn: () => { ui.linkMode = true; ui.linkFrom = sw.id; if (ui.tab !== 'topology') ui.tab = 'topology'; render(); } });
+  if (sw.ip) acts.push({ key: 'crt', label: 'SecureCRT script', fn: () => exportSingle(sw.id) });
+  acts.push({ key: 'remove', label: 'Remove', cls: 'danger', fn: () => deleteSwitch(sw.id) });
+  return acts;
+}
+function showCtx(x, y, items, title) {
+  hideCtx();
+  const m = document.createElement('div'); m.className = 'ctx'; m.id = 'ctxMenu';
+  m.innerHTML = (title ? `<div class="ctx-t">${esc(title)}</div>` : '') + items.map((it, i) => `<button class="ctx-i ${it.cls || ''}" data-ci="${i}">${esc(it.label)}</button>`).join('');
+  document.body.appendChild(m);
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.min(x, innerWidth - r.width - 8) + 'px'; m.style.top = Math.min(y, innerHeight - r.height - 8) + 'px';
+  $$('[data-ci]', m).forEach(b => b.onclick = () => { hideCtx(); items[+b.dataset.ci].fn(); });
+  setTimeout(() => document.addEventListener('mousedown', ctxAway, true), 0);
+}
+function ctxAway(e) { if (!e.target.closest('#ctxMenu')) hideCtx(); }
+function hideCtx() { $('#ctxMenu')?.remove(); document.removeEventListener('mousedown', ctxAway, true); }
+const clip = (html, rows = 4) => `<div class="clip" style="--rows:${rows}" title="Click to expand / collapse">${html}</div>`;
+
+function panelSwitch(el, sw) {
+  if (!sw) { ui.sel = null; return renderPanel(); }
+  const id = curInst(); const I = inst(sw, id); const R = rootInfo(); const up = upstreamOf(sw, id);
+  const isRoot = R.sw?.id === sw.id; const d = sw.data;
+  const linked = Object.fromEntries(neighborsOf(sw.id).map(x => [normPort(x.me.port), swById(x.other.sw)]));
+  let ports = I ? Object.values(I.ports) : [];
+  const score = p => (p.role === 'Root' ? 1e12 : 0) + (['Alternate', 'Backup'].includes(p.role) ? 1e11 : 0) + (linked[p.key] ? 1e10 : 0) + (p.tcnRx || 0) + (p.bpduRx > 0 ? 1e6 : 0);
+  ports.sort((a, b) => score(b) - score(a));
+  const hostNE = new Set(hostPortsNotEdge(sw, id).map(p => p.key));
+  if (!ui.allPorts) ports = ports.filter(p => p.state !== 'Down' && p.role !== 'Disabled');
+  const maxTcn = Math.max(0, ...ports.map(p => p.tcnRx || 0));
+  const myIns = analyze().filter(x => (x.who || []).includes(sw.id) && x.sev !== 'ok');
+  const kindName = { switch: 'Switch', router: 'Router / gateway', firewall: 'Firewall', ap: 'Access point' }[sw.kind || 'switch'];
+  const S = {};
+  S.findings = myIns.length ? secHtml('findings', 'findings', 'Findings', `<span class="badge ${myIns.some(x => x.sev === 'crit') ? 'crit' : myIns.some(x => x.sev === 'warn') ? 'warn' : 'info'}">${myIns.length}</span>`,
+    myIns.map(x => `<div class="ins ${x.sev}" style="padding:7px 10px;margin-bottom:6px"><div class="tt" style="font-size:12.5px">${esc(insTitle(x, sw))}</div>${x.list ? clip(`<pre style="margin:6px 0 0">${esc(x.list)}</pre>`, 5) : ''}</div>`).join('') + `<button class="btn sm" onclick="go('insights')">Open all insights</button>`, true) : '';
+  S.details = secHtml('details', 'details', 'Device', '', `<div class="kv">
+      <div>Hostname</div><div><input type="text" data-f="hostname" value="${esc(sw.hostname)}"></div>
+      <div>Mgmt IP</div><div><input type="text" data-f="ip" value="${esc(sw.ip || '')}" placeholder="needed to collect / SSH"></div>
+      <div>Type</div><div><select data-f="kind">${[['switch', 'Switch'], ['router', 'Router / gateway'], ['firewall', 'Firewall'], ['ap', 'Access point']].map(([k, l]) => `<option value="${k}" ${(sw.kind || 'switch') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div>Vendor</div><div><select data-f="vendor">${Object.entries(VENDORS).map(([k, v]) => `<option value="${k}" ${sw.vendor === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+      <div>Model number</div><div><input type="text" data-f="model" value="${esc(sw.model || '')}"></div>
+      ${modelName(sw) && modelName(sw) !== sw.model ? `<div>Model name</div><div>${esc(modelName(sw))}</div>` : ''}
+      <div>Role</div><div><select data-f="role">${ROLES.map(r => `<option ${sw.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select></div>
+      <div>Site</div><div><select data-f="siteId">${P.sites.map(s => `<option value="${s.id}" ${s.id === sw.siteId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></div>
+      <div>Notes</div><div><input type="text" data-f="notes" value="${esc(sw.notes || '')}"></div>
+      ${APP && sw.ip ? `<div>Login</div><div>${loginLabel(sw)}</div>` : ''}
+      ${d?.version ? `<div>Software</div><div>${esc(d.version)}</div>` : ''}
+      ${d?.serial ? `<div>Serial</div><div class="mono">${esc(d.serial)}</div>` : ''}
+      ${d?.location ? `<div>SNMP location</div><div>${esc(d.location)}</div>` : ''}
+      ${d?.uptime ? `<div>Uptime</div><div>${esc(d.uptime)}</div>` : ''}
+      ${sw.importedAt ? `<div>Collected</div><div>${esc(new Date(sw.importedAt).toLocaleString())}</div>` : ''}
+      ${pingRow(sw)}${timeRows(sw)}
+    </div>`, true);
+  S.stp = I ? secHtml('stp', 'stp', `Spanning tree · ${esc(id)}`, isRoot ? '<span class="badge warn">ROOT</span>' : I.tcCount >= 1000 ? `<span class="badge ${I.tcCount >= 10000 ? 'crit' : 'warn'}">${fmtK(I.tcCount)} TC</span>` : '', `<div class="kv">
+        <div>Protocol</div><div>${esc(d.stp.protocol || '?')}${d.region?.region ? ` · region <b>${esc(d.region.region)}</b> rev ${esc(d.region.revision ?? '?')}` : ''}</div>
+        <div>Bridge</div><div class="mono">${I.bridgePrio ?? '?'} / ${esc(I.bridgeMac || '?')}</div>
+        <div>Root</div><div class="mono">${I.rootPrio ?? '?'} / ${esc(I.rootMac || '?')}<br><span style="font-family:var(--sans)">${isRoot ? '<b>this switch</b>' : R.sw && R.mac === I.rootMac ? esc(R.sw.hostname) : '<span class="muted">not in inventory</span>'}</span></div>
+        <div>Root port</div><div>${I.rootPort ? `<span class="mono">${esc(I.rootPort)}</span>${up?.name ? ` → <a href="#" data-goto="${up.sw?.id || ''}">${esc(up.name)}</a> <span class="mono">${esc(up.rport || '')}</span>` : ''}` : isRoot ? '–' : '?'}</div>
+        <div>Root cost</div><div>${fmtN(I.rootCost)}</div>
+        <div>Topology changes</div><div><b style="color:${I.tcCount >= 10000 ? 'var(--red)' : I.tcCount >= 1000 ? 'var(--amber)' : 'inherit'}">${fmtN(I.tcCount)}</b>${tcRate(sw, id) ? ` <span class="muted">(${fmtN(Math.round(tcRate(sw, id)))}/day)</span>` : ''}</div>
+        <div>Last change</div><div>${I.tcLastSec != null ? fmtAgo(I.tcLastSec) + ' ago' : esc(I.tcLast || '–')}${I.tcFrom ? ` from <span class="mono">${esc(I.tcFrom)}</span>` : ''}</div>
+        ${bpduTimerRow(sw)}
+      </div>`, true) : (!sw.kind || sw.kind === 'switch' ? secHtml('stp', 'stp', 'Spanning tree', '', `<p class="muted" style="margin:0">${sw.stub ? 'Seen via LLDP but not collected yet. Set its management IP and collect it.' : 'No spanning-tree data yet – collect this switch.'}</p>`, true) : '');
+  S.ports = I ? secHtml('ports', 'ports', 'Spanning-tree ports', `<label class="chk" style="text-transform:none;letter-spacing:0;font-weight:400"><input type="checkbox" id="allPorts" ${ui.allPorts ? 'checked' : ''}>include down</label>`,
+    `<div class="twrap"><table class="ptbl"><tr><th>Port</th><th>Role</th><th>State</th><th>Edge</th><th>BPDU guard</th><th>BPDUs received</th><th>TCNs received</th><th>Neighbour / description</th></tr>
+      ${ports.map(p => { const n = lldpOn(sw, p.port); const ls = linked[p.key];
+        return `<tr class="${p.tcnRx && p.tcnRx === maxTcn && maxTcn > 0 ? 'hot' : ''} ${['Alternate', 'Backup'].includes(p.role) ? 'blk' : ''}">
+        <td class="mono">${esc(p.port)}</td><td><span class="role ${p.role}">${esc(p.role || '')}</span></td><td class="state-${p.state}">${esc(p.state || '')}</td>
+        <td>${p.edge ? 'edge' : hostNE.has(p.key) ? '<span style="color:var(--amber)">⚠ host port, not edge</span>' : '<span class="dim">no</span>'}</td>
+        <td>${bpduCell(p)}</td>
+        <td>${fmtN(p.bpduRx)}</td><td>${p.tcnRx ? `<b>${fmtN(p.tcnRx)}</b>` : fmtN(p.tcnRx)}</td>
+        <td class="wrap">${clip(`${ls ? `<a href="#" data-goto="${ls.id}">${esc(ls.hostname)}</a>` : n ? esc(n.sysName || n.chassis) : ''}${n?.portId ? ` <span class="mono muted">${esc(n.portId)}</span>` : ''}${p.desc ? `<div class="muted">${esc(p.desc)}</div>` : ''}`, 3)}</td></tr>`; }).join('')}
+      </table></div>`, true) : '';
+  const bad = ifBad(sw);
+  S.ifaces = ifList(sw).length ? secHtml('ifaces', 'ifaces', 'Interfaces', `${bad.length ? `<span class="badge ${bad.some(o => o.sev === 'crit') ? 'crit' : 'warn'}">${bad.length} need attention</span>` : '<span class="badge ok">no issues</span>'} <label class="chk" style="text-transform:none;letter-spacing:0;font-weight:400"><input type="checkbox" id="allIfs" ${ui.allIfs ? 'checked' : ''}>include down</label>`, ifacePanelHtml(sw), true) : '';
+  const l3k = d?.l3?.isL3 ? 'l3' : 'l3-mgmt';
+  S.l3 = d?.l3 && (d.l3.ifs.length || d.l3.routes.length || d.l3.defaultGw) ? secHtml('l3', l3k, 'Layer 3', d.l3.isL3 ? '<span class="badge info">routing</span>' : '<span class="badge">management only</span>', `
+      <div class="kv"><div>IP routing</div><div>${d.l3.routing ? 'enabled' : 'not enabled in config'}</div><div>Default gateway</div><div class="mono">${esc(d.l3.defaultGw || '–')}</div></div>
+      ${d.l3.ifs.length ? `<div class="twrap"><table class="ptbl"><tr><th>Interface</th><th>IP address</th><th>Name</th></tr>${d.l3.ifs.map(x => `<tr><td class="mono">${esc(x.name)}</td><td class="mono">${esc(x.ip)}</td><td class="wrap">${esc(x.vname || '')}</td></tr>`).join('')}</table></div>` : ''}
+      ${d.l3.routes.length ? `<p class="muted" style="margin:8px 0 4px;font-size:12px">Routes other than the default route (${d.l3.routes.length})</p><div class="twrap"><table class="ptbl"><tr><th>Prefix</th><th>Next hop / interface</th><th>Type</th></tr>${d.l3.routes.map(r => `<tr><td class="mono">${esc(r.prefix)}</td><td class="mono">${esc(r.via || r.iface || '')}</td><td>${esc(r.proto)}</td></tr>`).join('')}</table></div>` : '<p class="muted" style="font-size:12px;margin:6px 0 0">No routes besides the default route.</p>'}`, !!d.l3.isL3) : '';
+  S.lldp = d?.lldp?.length ? secHtml('lldp', 'lldp', 'LLDP neighbours', `<span class="badge">${d.lldp.length}</span>`, `<div class="twrap"><table class="ptbl"><tr><th>Local port</th><th>Neighbour</th><th>Neighbour port</th><th>Mgmt IP</th></tr>
+      ${d.lldp.map(n => { const t = findSwitchFor(sw.siteId, n, sw.id); return `<tr><td class="mono">${esc(n.local)}</td><td class="wrap">${clip((t ? `<a href="#" data-goto="${t.id}" title="Show in the drawing">${esc(n.sysName || n.chassis)}</a>` : esc(n.sysName || n.chassis)) + (n.platform ? `<div class="muted">${esc(n.platform)}</div>` : ''), 3)}</td><td class="mono">${esc(n.portId || '')}</td><td class="mono">${esc(n.mgmt || '')}</td></tr>`; }).join('')}</table></div>`, true) : '';
+  el.innerHTML = `<div class="presize" title="Drag to resize"></div><div class="panel-inner">
+    <div class="ptop">
+      <div class="pactions">${deviceActions(sw).map((a, i) => `<button class="btn sm ${a.cls || ''}" data-act="${i}" title="${esc(a.title || '')}">${esc(a.label)}</button>`).join('')}</div>
+      <button class="btn ghost sm" onclick="ui.sel=null;drawTopo();renderPanel()" title="Close">✕</button>
+    </div>
+    <h2><span class="picon"><svg width="26" height="22" viewBox="0 0 28 28">${nodeIcon(sw.kind || 'switch', (!sw.kind || sw.kind === 'switch') ? VCOLOR[sw.vendor || ''] : null)}</svg></span>${esc(sw.hostname)} ${isRoot ? '<span class="badge warn">ROOT</span>' : ''}${sw.stub ? '<span class="badge">not collected</span>' : ''}${sw.rogue ? '<span class="badge crit">UNKNOWN</span>' : ''}</h2>
+    <div class="muted" style="font-size:12px;margin-bottom:8px">${esc(kindName)}${sw.ip ? ' · ' + esc(sw.ip) : ''}${sw.vendor && VENDORS[sw.vendor] ? ' · ' + esc(VENDORS[sw.vendor]) : ''}${sw.model ? ' · ' + esc(sw.model) : ''}${modelName(sw) && modelName(sw) !== sw.model ? ' (' + esc(modelName(sw)) + ')' : ''}</div>
+    ${panelOrder().map(k => S[k] || '').join('')}
+  </div>`;
+  const acts = deviceActions(sw);
+  $$('[data-act]', el).forEach(b => b.onclick = () => acts[+b.dataset.act].fn());
+  $$('[data-f]', el).forEach(inp => inp.onchange = () => {
+    const f = inp.dataset.f; sw[f] = inp.value.trim();
+    if (f === 'siteId') { P.links = P.links.filter(l => l.a.sw !== sw.id && l.b.sw !== sw.id); ui.sel = null; toast('Moved to ' + esc(P.sites.find(s => s.id === sw.siteId).name) + ' (its cables were removed).'); save(); return render(); }
+    save(); drawTopo(); if (f === 'hostname') renderSites(); if (f === 'kind') renderPanel();
+  });
+  $$('[data-goto]', el).forEach(a => a.onclick = e => { e.preventDefault(); const t = swById(a.dataset.goto); if (t) { ui.sel = { type: 'sw', id: t.id }; centerOn(t); drawTopo(); renderPanel(); } });
+  const ap = $('#allPorts', el); if (ap) { ap.onclick = e => e.stopPropagation(); ap.onchange = e => { ui.allPorts = e.target.checked; renderPanel(); }; }
+  const ai = $('#allIfs', el); if (ai) { ai.onclick = e => e.stopPropagation(); ai.onchange = e => { ui.allIfs = e.target.checked; renderPanel(); }; }
+  bindPanelChrome(el);
+}
+function bindPanelChrome(el) {
+  $$('[data-ptoggle]', el).forEach(h => h.onclick = e => {
+    if (e.target.closest('input,label,a,button')) return;
+    const k = h.dataset.ptoggle; P.settings ||= {}; const c = (P.settings.panelOpen ||= {});
+    c[k] = !h.closest('.psec').querySelector('.psec-b'); save(); renderPanel();
+  });
+  let dragKey = null;
+  $$('.psec-h', el).forEach(h => {
+    h.ondragstart = e => { dragKey = h.closest('.psec').dataset.psec; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', dragKey); h.closest('.psec').classList.add('dragging'); };
+    h.ondragend = () => $$('.psec', el).forEach(x => x.classList.remove('dragging', 'dropbefore'));
+  });
+  $$('.psec', el).forEach(sec => {
+    sec.ondragover = e => { if (!dragKey) return; e.preventDefault(); $$('.psec', el).forEach(x => x.classList.remove('dropbefore')); sec.classList.add('dropbefore'); };
+    sec.ondrop = e => {
+      e.preventDefault(); const target = sec.dataset.psec; if (!dragKey || dragKey === target) return;
+      const order = panelOrder().filter(k => k !== dragKey); order.splice(order.indexOf(target), 0, dragKey);
+      P.settings ||= {}; P.settings.panelOrder = order; dragKey = null; save(); renderPanel();
+    };
+  });
+  $$('.clip', el).forEach(c => { if (c.scrollHeight <= c.clientHeight + 2) c.classList.add('fits'); c.onclick = e => { if (e.target.closest('a')) return; c.classList.toggle('open'); }; });
+  const handle = $('.presize', el);
+  if (handle) handle.onmousedown = e => {
+    e.preventDefault(); const startX = e.clientX, startW = el.getBoundingClientRect().width;
+    const mv = ev => { const w = Math.max(360, Math.min(innerWidth - 300, startW + (startX - ev.clientX))); el.style.width = w + 'px'; };
+    const upf = () => { document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', upf); P.settings ||= {}; P.settings.panelW = Math.round(el.getBoundingClientRect().width); save(); };
+    document.addEventListener('mousemove', mv); document.addEventListener('mouseup', upf);
+  };
+}
+function nodeIcon(kind, color) {
+  if (kind === 'firewall') { const c = '#e0798b'; return `<rect x="1" y="4" width="26" height="20" rx="2.5" fill="none" stroke="${c}" stroke-width="1.8"/><path d="M1 10.7h26M1 17.3h26M9 4v6.7M19 4v6.7M5 10.7v6.6M14 10.7v6.6M23 10.7v6.6M9 17.3V24M19 17.3V24" stroke="${c}" stroke-width="1.5"/>`; }
+  if (kind === 'router') { const c = '#b79cf0'; return `<circle cx="14" cy="14" r="12" fill="none" stroke="${c}" stroke-width="1.8"/><path d="M14 4.5v8M14 4.5l-3 3M14 4.5l3 3M14 23.5v-8M14 23.5l-3-3M14 23.5l3-3M4.5 14h8M4.5 14l3-3M4.5 14l3 3M23.5 14h-8M23.5 14l-3-3M23.5 14l-3 3" stroke="${c}" stroke-width="1.6" fill="none" stroke-linecap="round"/>`; }
+  if (kind === 'ap') { const c = '#6fb3f2'; return `<circle cx="14" cy="21" r="2.6" fill="${c}"/><path d="M8.3 15.6a8 8 0 0 1 11.4 0M4.4 11.6a13.6 13.6 0 0 1 19.2 0M0.8 7.7a19 19 0 0 1 26.4 0" stroke="${c}" stroke-width="2" fill="none" stroke-linecap="round"/>`; }
+  const c = color || '#8a9aab';
+  return `<rect x="1" y="6" width="26" height="16" rx="3" fill="none" stroke="${c}" stroke-width="1.8"/><rect x="5" y="14" width="3.2" height="3.6" rx=".6" fill="${c}"/><rect x="10" y="14" width="3.2" height="3.6" rx=".6" fill="${c}"/><rect x="15" y="14" width="3.2" height="3.6" rx=".6" fill="${c}"/><rect x="20" y="14" width="3.2" height="3.6" rx=".6" fill="${c}"/><circle cx="6.5" cy="10" r="1.1" fill="${c}"/><circle cx="10" cy="10" r="1.1" fill="${c}"/>`;
+}
+function panelLink(el, l) {
+  if (!l) { ui.sel = null; return renderPanel(); }
+  const A = swById(l.a.sw), B = swById(l.b.sw); const id = curInst();
+  const end = (S, e) => { const p = stpPort(S, e.port, id); const n = lldpOn(S, e.port);
+    return `<div class="card" style="padding:10px 12px;margin-top:8px"><div style="font-weight:600"><a href="#" data-goto="${S.id}">${esc(S.hostname)}</a></div>
+    <div class="kv" style="margin:6px 0 0"><div>Port</div><div class="mono">${esc(e.port || '?')}${e.guess ? ' <span class="muted">(from LLDP port-id)</span>' : ''}</div>
+    <div>STP</div><div>${p ? `<span class="role ${p.role}">${p.role}</span> <span class="state-${p.state}">${p.state}</span>${p.edge ? ' · edge' : ''}` : '<span class="muted">no data</span>'}</div>
+    ${p ? `<div>Cost</div><div>${fmtN(p.cost)}</div><div>BPDU rx/tx</div><div>${fmtN(p.bpduRx)} / ${fmtN(p.bpduTx)}</div><div>TCN rx/tx</div><div>${fmtN(p.tcnRx)} / ${fmtN(p.tcnTx)}</div>` : ''}
+    ${p?.desc ? `<div>Description</div><div>${esc(p.desc)}</div>` : ''}
+    <div>LLDP</div><div>${n ? esc((n.sysName || n.chassis) + ' ' + (n.portId || '')) : '<span class="muted">nothing seen</span>'}</div></div></div>`; };
+  el.innerHTML = `<div class="panel-inner"><button class="btn ghost sm x" onclick="ui.sel=null;drawTopo();renderPanel()">✕</button>
+    <h2>Cable</h2><div class="muted" style="font-size:12px">${l.src === 'manual' ? 'Drawn by hand' : 'Discovered via LLDP'}${l.media ? ' · ' + esc(l.media) : ''}${l.label ? ' · ' + esc(l.label) : ''}</div>
+    ${end(A, l.a)}${end(B, l.b)}
+    <div class="sec row"><button class="btn sm" id="lEdit">Edit ports / label</button><button class="btn sm" id="lStraight">Straighten</button><button class="btn sm danger" id="lDel">Delete cable</button></div>
+    <p class="muted" style="font-size:12px">Drag the round handle in the middle of a cable to route it around other devices.</p></div>`;
+  $$('[data-goto]', el).forEach(a => a.onclick = e => { e.preventDefault(); ui.sel = { type: 'sw', id: a.dataset.goto }; drawTopo(); renderPanel(); });
+  $('#lEdit', el).onclick = () => linkDialog(l.a.sw, l.b.sw, l);
+  $('#lStraight', el).onclick = () => { l.bend = null; save(); drawTopo(); };
+  $('#lDel', el).onclick = async () => { if (await confirmBox('Delete cable', `Delete the cable ${esc(A.hostname)} ${esc(l.a.port)} ↔ ${esc(B.hostname)} ${esc(l.b.port)}?${l.src !== 'manual' ? '<br><br>It came from LLDP and will be re-created on the next import.' : ''}`, 'Delete', true)) { P.links = P.links.filter(x => x !== l); ui.sel = null; save(); drawTopo(); renderPanel(); } };
+}
+
+/* ---------- interfaces ---------- */
+const SEVBG = { crit: '#3a1c1c', warn: '#33291a' };
+function ifRowCells(o) {
+  // zero / off values are left empty so the eye goes straight to problems; "no DOM" stays on SFP ports
+  const opt = o.rxPower != null || o.txPower != null ? `${o.rxPower ?? '–'} / ${o.txPower ?? '–'}` : (o.fiber ? 'no DOM' : '');
+  const pair = (a, b) => (a > 0 || b > 0) ? `${a > 0 ? fmtN(a) : '0'} / ${b > 0 ? fmtN(b) : '0'}` : '';
+  const err = pair(o.inErrors, o.outErrors);
+  const drops = pair(o.rxDrops, o.txDrops);
+  return { u: vlanRange(o.untagged), t: vlanRange(o.tagged), opt, err, drops, link: o.link ? `${o.link}${o.speed ? ' ' + o.speed : ''}${o.duplex === 'half' ? ' HALF' : o.duplex === 'full' ? ' full' : ''}` : '' };
+}
+const dot1xCell = o => o.dot1x ? '<span class="flag ok">⚑ 802.1X enabled</span>' : o.macAuth ? '<span class="flag ok">⚑ MAC-auth</span>' : '';
+const crcCell = o => o.crc > 0 ? `<span style="color:#ff9b94;font-weight:700">${fmtN(o.crc)}</span>` : '';
+const vlanCell = v => v ? clip(`<span class="mono">${esc(v).replace(/,/g, ',<wbr>')}</span>`, 3) : '<span class="dim">–</span>';
+function ifacePanelHtml(sw) {
+  let list = ifList(sw);
+  const linkedKeys = new Set(neighborsOf(sw.id).map(x => normPort(x.me.port)));
+  if (!ui.allIfs) list = list.filter(o => o.sev || o.link === 'up' || linkedKeys.has(o.key) || (o.rxBytes > 0));
+  list.sort((a, b) => ({ crit: 0, warn: 1 }[a.sev] ?? 2) - ({ crit: 0, warn: 1 }[b.sev] ?? 2) || String(a.port).localeCompare(String(b.port), undefined, { numeric: true }));
+  return `<div class="twrap"><table class="ptbl"><tr><th>Port</th><th>Link</th><th>Untagged</th><th>Tagged</th><th>802.1X</th><th>RX</th><th>TX</th><th>Errors in / out</th><th>CRC</th><th>Drops rx / tx</th><th>Optics Rx / Tx dBm</th></tr>
+    ${list.map(o => { const c = ifRowCells(o); return `<tr style="${o.sev ? `background:${SEVBG[o.sev]}` : ''}">
+      <td class="mono">${esc(o.port)}${o.desc ? `<div class="muted" style="font-family:var(--sans);white-space:normal;min-width:110px">${esc(o.desc)}</div>` : ''}</td>
+      <td>${esc(c.link)}</td><td class="wrap">${vlanCell(c.u)}</td><td class="wrap" style="min-width:140px">${vlanCell(c.t)}</td>
+      <td>${dot1xCell(o)}</td>
+      <td>${o.rxBytes != null ? fmtMB(o.rxBytes) : ''}</td><td>${o.txBytes != null ? fmtMB(o.txBytes) : ''}</td><td style="${c.err ? 'color:#ff9b94;font-weight:700' : ''}">${c.err}</td><td>${crcCell(o)}</td><td style="${c.drops ? 'color:#f2c76b' : ''}">${c.drops}</td>
+      <td style="${o.flags.some(f => /power|light/.test(f.t)) ? 'color:#ff9b94;font-weight:700' : ''}">${esc(c.opt)}</td></tr>
+      ${o.flags.length ? `<tr style="background:${SEVBG[o.sev]}"><td colspan="11" style="white-space:normal;color:${o.sev === 'crit' ? '#ff9b94' : '#f2c76b'};padding-top:0">⚑ ${esc(o.flags.map(f => f.t).join(' · '))}</td></tr>` : ''}`; }).join('')}
+    </table></div>`;
+}
+function renderIfaces(pg) {
+  const rows = [];
+  for (const s of siteSw()) for (const o of ifList(s)) rows.push({ s, o });
+  const f = (ui.ifFilter || '').toLowerCase();
+  const show = rows.filter(r => (!ui.ifOnlyBad || r.o.sev) && (ui.ifAll || r.o.sev || r.o.link === 'up' || r.o.rxBytes > 0) &&
+    (!f || [r.s.hostname, r.o.port, r.o.desc, vlanRange(r.o.untagged), vlanRange(r.o.tagged)].join(' ').toLowerCase().includes(f)));
+  const cols = [
+    { k: 'h', h: 'Switch', v: r => r.s.hostname, html: r => swLink(r.s) },
+    { k: 'p', h: 'Port', v: r => r.o.port, html: r => `<span class="mono">${esc(r.o.port)}</span>` },
+    { k: 'd', h: 'Description', v: r => r.o.desc || '' },
+    { k: 'l', h: 'Link', v: r => ifRowCells(r.o).link },
+    { k: 'vu', h: 'Untagged VLAN', v: r => ifRowCells(r.o).u, html: r => vlanCell(ifRowCells(r.o).u) },
+    { k: 'vt', h: 'Tagged VLANs', v: r => ifRowCells(r.o).t, html: r => vlanCell(ifRowCells(r.o).t) },
+    { k: 'x', h: '802.1X', v: r => r.o.dot1x ? 2 : r.o.macAuth ? 1 : 0, html: r => dot1xCell(r.o) },
+    { k: 'rx', h: 'RX', v: r => r.o.rxBytes ?? -1, html: r => r.o.rxBytes != null ? fmtMB(r.o.rxBytes) : '' },
+    { k: 'tx', h: 'TX', v: r => r.o.txBytes ?? -1, html: r => r.o.txBytes != null ? fmtMB(r.o.txBytes) : '' },
+    { k: 'e', h: 'Errors in/out', v: r => (r.o.inErrors || 0) + (r.o.outErrors || 0), html: r => { const e = ifRowCells(r.o).err; return e ? `<span style="color:#ff9b94;font-weight:700">${e}</span>` : ''; } },
+    { k: 'c', h: 'CRC', v: r => r.o.crc ?? -1, html: r => crcCell(r.o) },
+    { k: 'dr', h: 'Drops rx/tx', v: r => (r.o.rxDrops || 0) + (r.o.txDrops || 0), html: r => { const d = ifRowCells(r.o).drops; return d ? `<span style="color:#f2c76b">${d}</span>` : ''; } },
+    { k: 'o', h: 'Optics Rx/Tx dBm', v: r => r.o.rxPower ?? 99, html: r => esc(ifRowCells(r.o).opt) },
+    { k: 'f', h: 'Flags', v: r => ({ crit: 0, warn: 1 }[r.o.sev] ?? (r.o.dot1x ? 2 : 3)), html: r => (r.o.flags.length ? `<span class="badge ${r.o.sev}">${r.o.sev === 'crit' ? 'RED FLAG' : 'CHECK'}</span> ${esc(r.o.flags.map(x => x.t).join('; '))}` : '') + (r.o.dot1x ? ` <span class="flag ok">⚑ 802.1X enabled</span>` : '') },
+  ];
+  ui.sort.ifs ||= { k: 'f', dir: 1 };
+  const nBad = rows.filter(r => r.o.sev).length, nCrit = rows.filter(r => r.o.sev === 'crit').length;
+  pg.innerHTML = `<h2>Interfaces · ${esc(site().name)}</h2>
+    <p class="lead">Status, VLANs, 802.1X, traffic and error counters for every collected port. Counters are since boot or last clear. Red flag = an engineer should look at it now (CRC/errors above 100, half duplex, late collisions, very low optical power, >1 % drops); Check = small numbers worth watching.</p>
+    <div class="kpis"><div class="kpi"><div class="l">Red flags</div><div class="v" style="color:${nCrit ? 'var(--red)' : 'inherit'}">${nCrit}</div></div><div class="kpi"><div class="l">To check</div><div class="v">${nBad - nCrit}</div></div>
+      <div class="kpi"><div class="l">Ports up</div><div class="v">${rows.filter(r => r.o.link === 'up').length}</div></div><div class="kpi"><div class="l">802.1X ports</div><div class="v">${rows.filter(r => r.o.dot1x).length}</div></div></div>
+    <div class="row" style="margin-bottom:10px"><input type="text" id="ifFilter" placeholder="Filter switch, port, description, VLAN…" value="${esc(ui.ifFilter || '')}" style="width:300px">
+      <label class="chk"><input type="checkbox" id="ifOnlyBad" ${ui.ifOnlyBad ? 'checked' : ''}>Only interfaces that need attention</label>
+      <label class="chk"><input type="checkbox" id="ifAll" ${ui.ifAll ? 'checked' : ''}>Include ports that are down</label>
+      <button class="btn sm" id="ifCsv" style="margin-left:auto">Export CSV</button><span class="muted">${show.length} of ${rows.length}</span></div>
+    ${tableHtml('ifs', cols, show).replace(/<tr><td>/g, '<tr><td>')}`;
+  // colour rows
+  const sorted = sortRows('ifs', show, cols);
+  $$('table[data-tkey="ifs"] tbody tr', pg).forEach((tr, i) => { const r = sorted[i]; if (r?.o.sev) tr.style.background = SEVBG[r.o.sev]; });
+  bindSort(pg, () => renderIfaces(pg)); bindGoto(pg);
+  $$('.clip', pg).forEach(c => { if (c.scrollHeight <= c.clientHeight + 2) c.classList.add('fits'); c.onclick = () => c.classList.toggle('open'); });
+  $('#ifFilter').oninput = e => { ui.ifFilter = e.target.value; renderIfaces(pg); const el = $('#ifFilter'); el.focus(); el.setSelectionRange(el.value.length, el.value.length); };
+  $('#ifOnlyBad').onchange = e => { ui.ifOnlyBad = e.target.checked; renderIfaces(pg); };
+  $('#ifAll').onchange = e => { ui.ifAll = e.target.checked; renderIfaces(pg); };
+  $('#ifCsv').onclick = () => download(`${safeName(site().name)}-interfaces.csv`, 'switch,port,description,link,speed,duplex,untagged,tagged,dot1x,mac_auth,rx_mb,tx_mb,in_errors,out_errors,crc,rx_drops,tx_drops,rx_dbm,tx_dbm,severity,flags\r\n' +
+    rows.map(({ s, o }) => [s.hostname, o.port, o.desc, o.link, o.speed, o.duplex, vlanRange(o.untagged), vlanRange(o.tagged), o.dot1x ? 'yes' : 'no', o.macAuth ? 'yes' : 'no', o.rxBytes != null ? (o.rxBytes / 1048576).toFixed(1) : '', o.txBytes != null ? (o.txBytes / 1048576).toFixed(1) : '',
+      o.inErrors, o.outErrors, o.crc, o.rxDrops, o.txDrops, o.rxPower, o.txPower, o.sev, o.flags.map(f => f.t).join('; ')].map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n'), 'text/csv');
+}
+
+function columnsMenu(btn) {
+  hideCtx();
+  const r = btn.getBoundingClientRect();
+  const m = document.createElement('div'); m.className = 'ctx'; m.id = 'ctxMenu';
+  m.innerHTML = `<div class="ctx-t">Show in each device box</div>` + NODE_COLS.map(([k, l]) => `<label class="ctx-i" style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-col="${k}" ${col(k) ? 'checked' : ''}>${esc(l)}</label>`).join('') +
+    (APP ? `<div class="ctx-t" style="margin-top:6px">Status</div><label class="ctx-i" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="autoPingChk" ${setting('autoPing', true) ? 'checked' : ''}>Ping devices every minute</label>` : '') +
+    `<div style="display:flex;gap:6px;padding:6px 6px 2px"><button class="btn sm" data-preset="min">Minimal</button><button class="btn sm" data-preset="std">Standard</button><button class="btn sm" data-preset="all">Everything</button></div>`;
+  document.body.appendChild(m);
+  m.style.left = r.left + 'px'; m.style.top = (r.bottom + 6) + 'px';
+  const apply = () => { save(); drawTopo(); };
+  if ($('#autoPingChk', m)) $('#autoPingChk', m).onchange = e => { P.settings ||= {}; P.settings.autoPing = e.target.checked; save(); if (e.target.checked) pingSite(false); };
+  $$('[data-col]', m).forEach(c => c.onchange = () => { P.settings ||= {}; (P.settings.nodeCols ||= {})[c.dataset.col] = c.checked; apply(); });
+  $$('[data-preset]', m).forEach(b => b.onclick = () => {
+    const pr = b.dataset.preset; P.settings ||= {};
+    P.settings.nodeCols = Object.fromEntries(NODE_COLS.map(([k, , def]) => [k, pr === 'all' ? true : pr === 'min' ? k === 'ip' : def]));
+    $$('[data-col]', m).forEach(c => { c.checked = col(c.dataset.col); }); apply();
+  });
+  setTimeout(() => document.addEventListener('mousedown', ctxAway, true), 0);
+}
+
+/* ---------- STP ports: BPDU guard, timers, clock, ping ---------- */
+function insTitle(x, sw) {
+  const h = sw?.hostname; if (!h) return x.title;
+  let t = x.title;
+  if (t.startsWith(h + ': ')) t = t.slice(h.length + 2).replace(/^./, c => c.toUpperCase());
+  if (t.endsWith(' on ' + h)) t = t.slice(0, -(h.length + 4));
+  return t;
+}
+function bpduCell(p) {
+  const out = [];
+  if (p.bpduGuard) out.push('<span class="flag ok">⚑ BPDU guard enabled</span>');
+  if (p.bpduFilter) out.push('<span class="flag warn" title="BPDU filter: the port neither sends nor processes BPDUs – a loop through this port is not detected by STP">⚑ BPDU filter</span>');
+  if (p.rootGuard) out.push('<span class="dim">root guard</span>');
+  if (p.loopGuard || p.loopProtect) out.push('<span class="dim">loop protect</span>');
+  return out.join(' ') || '<span class="dim">–</span>';
+}
+function fmtSec(n) { n = Math.abs(n); if (n < 120) return n + ' s'; if (n < 7200) return Math.floor(n / 60) + ' min ' + (n % 60 ? (n % 60) + ' s' : ''); if (n < 172800) return Math.floor(n / 3600) + ' h ' + Math.round((n % 3600) / 60) + ' min'; return Math.round(n / 86400) + ' days'; }
+function bpduTimerRow(sw) {
+  const t = sw.data?.bpduTimer; if (!t) return '';
+  const guarded = Object.values(sw.data.ports || {}).some(p => p.bpduGuard);
+  const txt = t.sec > 0 ? `<b>${t.sec} s</b> <span class="muted">– a port shut by BPDU guard is re-enabled automatically after ${fmtSec(t.sec).trim()}${t.dflt ? ' (default)' : ''}</span>`
+    : `<b>0 s</b> <span class="muted">– ${t.set ? 'set to 0: ' : 'not set: '}a port shut by BPDU guard stays down until it is re-enabled by hand</span>`;
+  return `<div>BPDU guard timer</div><div>${txt}${!guarded ? ' <span class="dim">(no port has BPDU guard)</span>' : ''}</div>`;
+}
+function driftInfo(sw) {
+  const t = sw.data?.time; if (!t || t.driftSec == null) return null;
+  const a = Math.abs(t.driftSec);
+  return { sec: t.driftSec, bad: a > 120, warn: a > 10 && a <= 120, hours: a > 3000 && Math.abs(a / 3600 - Math.round(a / 3600)) < 0.05 };
+}
+function timeRows(sw) {
+  const t = sw.data?.time; if (!t) return '';
+  const n = t.ntp || {}; const dr = driftInfo(sw); const r = [];
+  if (t.device) r.push(`<div>Device clock</div><div class="mono">${esc(t.device)}</div>`);
+  if (dr) r.push(`<div>Time deviation</div><div>${dr.bad ? `<span class="flag crit">⚑ ${dr.sec > 0 ? '+' : '−'}${fmtSec(dr.sec).trim()} off</span>${dr.hours ? ' <span class="muted">whole hours – time zone / summer time not set?</span>' : ''}` : dr.warn ? `<span class="flag warn">${dr.sec > 0 ? '+' : '−'}${fmtSec(dr.sec)}</span>` : `<span class="flag ok">${dr.sec > 0 ? '+' : dr.sec < 0 ? '−' : '±'}${Math.abs(dr.sec)} s</span>`} <span class="muted">vs. this PC${t.exact ? '' : ' (approx.)'}</span></div>`);
+  const st = n.synced === true ? '<span class="flag ok">synchronised</span>' : n.synced === false ? '<span class="flag warn">⚑ not synchronised</span>' : '';
+  r.push(`<div>NTP</div><div>${n.servers?.length ? `${n.mode ? esc(n.mode) + ' · ' : ''}${n.enabled === false ? 'disabled' : 'enabled'} ${st}${n.ref ? ` <span class="muted">to <span class="mono">${esc(n.ref)}</span>${n.stratum ? ', stratum ' + esc(n.stratum) : ''}</span>` : ''}` : `<span class="flag warn">⚑ no NTP server configured</span> ${st}`}</div>`);
+  if (n.servers?.length) r.push(`<div>NTP servers</div><div class="mono">${n.servers.map(esc).join('<br>')}</div>`);
+  if (n.timezone || n.dst) r.push(`<div>Time zone</div><div>${esc(n.timezone || '–')}${n.dst ? ` <span class="muted">· summer time ${esc(n.dst)}</span>` : ''}</div>`);
+  return r.join('');
+}
+
+function pingRow(sw) {
+  if (!APP || !sw.ip) return '';
+  const p = PING[sw.ip];
+  return `<div>Ping</div><div>${!p ? '<span class="dim">not pinged yet</span>' : p.ms >= 0 ? `<span class="flag ok">${p.ms} ms</span>` : '<span class="flag crit">⚑ no reply</span>'} ${p ? `<span class="muted">${new Date(p.t).toLocaleTimeString()}</span>` : ''} <a href="#" onclick="pingSite(true);return false">ping now</a></div>`;
+}
