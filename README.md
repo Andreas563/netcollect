@@ -55,7 +55,7 @@ Only these command forms can ever be sent: `show …` (no pipes or redirects), `
 
 ## Build
 
-Every push to `main` is built by GitHub Actions (Windows runner). The installer is attached as a workflow artifact. A tag `vX.Y.Z` creates a release with the installer, the standalone page and SHA-256 checksums.
+Every push to `main` is built by GitHub Actions on a Windows runner. The workflow publishes the release `v<VERSION>` with the installer, the standalone page and SHA-256 checksums.
 
 To build locally on Windows:
 
@@ -71,4 +71,4 @@ powershell -ExecutionPolicy Bypass -File tools\build.ps1 -NoSetup # program + pa
 | `installer/` | Inno Setup script |
 | `assets/` | logo and icon |
 
-To release, update `VERSION` and `App.Version` in `src/NETCOLLECT.cs`, then tag `vX.Y.Z`.
+To release a new version, update `VERSION` and `App.Version` in `src/NETCOLLECT.cs`, then push to `main`.
