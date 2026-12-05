@@ -40,6 +40,8 @@ Upgrading from *STP Topology* 1.x/2.x moves your data, saved logins and the star
 
 To uninstall, use Settings → Apps → NETCOLLECT. You are asked whether to keep the data folder.
 
+**Portable (no installation):** download **`NETCOLLECT-<version>-portable.zip`** instead. Right-click the zip, choose Properties and tick Unblock. Then unzip it outside OneDrive and start `NETCOLLECT.exe`. It uses the same data and login folders as the installed version. To remove it, quit it from the tray icon and delete the folder.
+
 > The installer is not code-signed. On the first run, Windows SmartScreen may show "Windows protected your PC". Choose *More info → Run anyway*, or sign the build with your organisation's certificate.
 
 

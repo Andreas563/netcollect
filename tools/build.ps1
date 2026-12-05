@@ -6,7 +6,7 @@
 
   Needs: Python 3 (builds the single-file page), .NET Framework 4.x csc.exe (part of Windows),
          Inno Setup 6 for the installer (installed with Chocolatey when missing and -InstallInno is given).
-  Output: build\ (program files)  and  dist\NETCOLLECT-Setup-<version>.exe, SHA256SUMS.txt
+  Output: build\ (program files)  and  dist\NETCOLLECT-Setup-<version>.exe, NETCOLLECT-<version>-portable.zip, SHA256SUMS.txt
 #>
 param([switch]$NoSetup, [switch]$InstallInno)
 $ErrorActionPreference = 'Stop'
@@ -55,6 +55,26 @@ if (-not $NoSetup) {
   if ($LASTEXITCODE) { throw 'Inno Setup failed' }
   Write-Host '[ok] installer'
 }
+
+# ---- portable zip (no installation) -------------------------------------------------------------
+$pz = Join-Path $Root 'build\portable\NETCOLLECT'
+New-Item -ItemType Directory -Force -Path "$pz\app" | Out-Null
+Copy-Item "$Root\build\NETCOLLECT.exe", "$Root\build\NETCOLLECT-Askpass.exe", "$Root\assets\NETCOLLECT.ico", "$Root\README.md" $pz
+Copy-Item "$Root\build\app\index.html" "$pz\app\"
+@"
+NETCOLLECT $Version - portable
+
+1. Unzip this folder anywhere you like (not into a OneDrive/SharePoint-synced folder, the data is sensitive).
+2. Right-click the zip first > Properties > Unblock, or Windows may block the programs.
+3. Start NETCOLLECT.exe. No installation or administrator rights are needed.
+
+Data (projects, collected output, scans, logs):  %USERPROFILE%\NETCOLLECT
+Saved logins (DPAPI-encrypted):                  %LOCALAPPDATA%\NETCOLLECT
+To remove: quit NETCOLLECT from its tray icon and delete this folder (and the two folders above if you want the data gone).
+The installer (NETCOLLECT-Setup-$Version.exe) adds Start menu/desktop shortcuts and an uninstaller instead.
+"@ | Set-Content "$pz\README-portable.txt" -Encoding utf8
+Compress-Archive -Path $pz -DestinationPath "$Root\dist\NETCOLLECT-$Version-portable.zip" -CompressionLevel Optimal -Force
+Write-Host '[ok] portable zip'
 
 Get-ChildItem "$Root\dist" -File | Where-Object Name -ne 'SHA256SUMS.txt' | ForEach-Object {
   "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
