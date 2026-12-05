@@ -82,3 +82,16 @@ jobs:
           target_commitish: ${{ github.sha }}
           files: dist/*
           generate_release_notes: true
+
+      # the standalone page is no longer published - remove it from older releases too
+      - name: Remove NETCOLLECT.html from releases
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tags = gh release list --repo "${{ github.repository }}" --limit 100 --json tagName --jq '.[].tagName'
+          foreach ($t in $tags) {
+            $assets = gh release view $t --repo "${{ github.repository }}" --json assets --jq '.assets[].name'
+            if ($assets -contains 'NETCOLLECT.html') { gh release delete-asset $t NETCOLLECT.html --repo "${{ github.repository }}" --yes; Write-Host "removed from $t" }
+          }

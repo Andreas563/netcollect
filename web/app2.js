@@ -76,10 +76,12 @@ function siteSettings() {
 }
 async function deleteSite() {
   const s = site();
-  if (!await confirmBox('Delete site', `Delete <b>${esc(s.name)}</b> with ${siteSw(s.id).length} switches and ${siteLinks(s.id).length} cables? This cannot be undone (save the project first if unsure).`, 'Delete', true)) return;
+  if (!await confirmBox('Delete site', `Delete <b>${esc(s.name)}</b> with ${siteSw(s.id).length} devices and ${siteLinks(s.id).length} cables? This cannot be undone (save the project first if unsure).${APP ? '<br><br>All its files in the data folder are deleted too: collected output, scans, the schedule, scheduled-run results, log lines and saved logins of its devices.' : ''}`, 'Delete', true)) return;
+  const gone = siteSw(s.id), otherSites = P.sites.filter(x => x.id !== s.id).map(x => x.name);
   P.switches = P.switches.filter(x => x.siteId !== s.id); P.links = P.links.filter(x => x.siteId !== s.id); P.sites = P.sites.filter(x => x.id !== s.id);
   if (!P.sites.length) P.sites.push(newSite('Site 1'));
-  P.activeSiteId = P.sites[0].id; ui.sel = null; save(); render();
+  P.activeSiteId = P.sites[0].id; ui.sel = null; ui.multi.clear(); save(); render();
+  cleanupFiles(s.id, gone, true, s.name, otherSites);
 }
 function addSite() {
   modal({ title: 'New site', body: `<div class="form"><label>Site name</label><input id="nsName" type="text" placeholder="e.g. Vejle HQ"></div>`,

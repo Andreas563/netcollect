@@ -35,15 +35,15 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyTitle("NETCOLLECT")]
 [assembly: System.Reflection.AssemblyProduct("NETCOLLECT")]
 [assembly: System.Reflection.AssemblyDescription("Read-only network collector and topology viewer")]
-[assembly: System.Reflection.AssemblyVersion("3.1.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("3.1.0.0")]
+[assembly: System.Reflection.AssemblyVersion("3.2.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("3.2.0.0")]
 
 namespace NetCollect
 {
     // ------------------------------------------------------------------ application / tray
     static class App
     {
-        public const string Version = "3.1.0";
+        public const string Version = "3.2.0";
         public static string ProgramDir, DataDir, Token, SshPath, SshVersion = "";
         public static int Port;
         public static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
@@ -1310,6 +1310,7 @@ namespace NetCollect
             }
             Log.Info("login saved for " + (key == "" ? "default" : key) + " (user " + user + ")");
         }
+        public static bool Has(string key) { lock (lk) return Load().ContainsKey(key); }
         public static void Remove(string key) { lock (lk) { var d = Load(); if (d.Remove(key)) Save(d); } Log.Info("login removed for " + (key == "" ? "default" : key)); }
         public static bool Get(string key, out string user, out string pw, out string en)
         {
@@ -1530,6 +1531,103 @@ namespace NetCollect
         }
     }
 
+
+    /// <summary>
+    /// Removes the local files that belong to deleted devices or sites: collected output, run summaries, scan rows,
+    /// scheduled-run results, the schedule, saved logins and log lines. Only files inside the data folder are touched,
+    /// and nothing that still belongs to a device with the same IP elsewhere in the project (keepIps).
+    /// Project backups (backups\, rotated after 4 days) are left so a mistake can be undone.
+    /// </summary>
+    static class Cleanup
+    {
+        static string Root { get { return Path.GetFullPath(App.DataDir).TrimEnd('\\'); } }
+        static bool Inside(string path) { string f = Path.GetFullPath(path); return f.StartsWith(Root + "\\", StringComparison.OrdinalIgnoreCase); }
+        static Regex IpRx(string ip) { return new Regex(@"(?<![\d.])" + Regex.Escape(ip) + @"(?![\d.])"); }
+
+        public static Dictionary<string, object> Run(IDictionary<string, object> b)
+        {
+            int files = 0, dirs = 0, lines = 0, logins = 0;
+            string siteName = U.S(b, "siteName"), siteId = U.S(b, "siteId");
+            bool site = U.B(b, "deleteSite");
+            var keep = new HashSet<string>(U.L2(b, "keepIps"));
+            var ips = new List<string>(); var names = new List<string>();
+            object dv;
+            if (b.TryGetValue("devices", out dv) && dv is IEnumerable)
+                foreach (object o in (IEnumerable)dv)
+                {
+                    var d = o as IDictionary<string, object>; if (d == null) continue;
+                    string ip = U.S(d, "ip").Trim(), hn = U.S(d, "hostname").Trim();
+                    if (Regex.IsMatch(ip, @"^\d{1,3}(\.\d{1,3}){3}$") && !keep.Contains(ip)) ips.Add(ip);
+                    else if (ip == "" && hn != "") names.Add(U.SafeName(hn) + "_");
+                }
+            string collected = Path.Combine(App.DataDir, "collected"), scans = Path.Combine(App.DataDir, "scans");
+
+            // 1. a deleted site: its whole collected folder and its scan files
+            if (site && siteName != "")
+            {
+                string sd = Path.Combine(collected, U.SafeName(siteName));
+                // another site whose name gives the same folder name keeps the folder
+                bool shared = U.L2(b, "keepSites").Any(x => U.SafeName(x).Equals(U.SafeName(siteName), StringComparison.OrdinalIgnoreCase));
+                if (!shared && Directory.Exists(sd) && Inside(sd)) { files += Directory.GetFiles(sd, "*", SearchOption.AllDirectories).Length; Directory.Delete(sd, true); dirs++; }
+                if (Directory.Exists(scans))
+                    foreach (var f in new DirectoryInfo(scans).GetFiles("scan-" + U.SafeName(siteName) + "-*.csv")) { try { f.Delete(); files++; } catch { } }
+            }
+            // 2. collected output of the devices (in every site folder - sites may have been renamed)
+            if (Directory.Exists(collected) && (ips.Count > 0 || names.Count > 0))
+                foreach (var run in new DirectoryInfo(collected).GetDirectories().SelectMany(x => x.GetDirectories()))
+                {
+                    if (!Inside(run.FullName)) continue;
+                    int hits = 0;
+                    foreach (var f in run.GetFiles("*.txt"))
+                    {
+                        string n = f.Name;
+                        bool hit = ips.Any(ip => n.EndsWith("_" + U.SafeName(ip) + ".txt", StringComparison.OrdinalIgnoreCase) || n.Equals(U.SafeName(ip) + ".txt", StringComparison.OrdinalIgnoreCase))
+                                || names.Any(p => n.StartsWith(p, StringComparison.OrdinalIgnoreCase) && n.EndsWith("_.txt"));
+                        if (hit) { try { f.Delete(); files++; hits++; } catch { } }
+                    }
+                    string sum = Path.Combine(run.FullName, "_summary.csv");
+                    if (File.Exists(sum) && ips.Count > 0) lines += Strip(sum, ips, true);
+                    // a run folder is removed only when this clean-up deleted its last device file
+                    if (hits > 0 && run.GetFiles("*.txt").Length == 0) { try { run.Delete(true); dirs++; } catch { } }
+                }
+            // empty site folders
+            if (Directory.Exists(collected))
+                foreach (var sd in new DirectoryInfo(collected).GetDirectories()) if (sd.GetFileSystemInfos().Length == 0) { try { sd.Delete(); dirs++; } catch { } }
+            // 3. scan results: rows of the devices
+            if (Directory.Exists(scans) && ips.Count > 0)
+                foreach (var f in new DirectoryInfo(scans).GetFiles("*.csv")) lines += Strip(f.FullName, ips, true);
+            // 4. log lines that mention the devices
+            string logs = Path.Combine(App.DataDir, "logs");
+            if (Directory.Exists(logs) && ips.Count > 0)
+                foreach (var f in new DirectoryInfo(logs).GetFiles("*.log")) { try { lines += Strip(f.FullName, ips, false); } catch { } }
+            // 5. saved logins of the devices
+            foreach (string ip in ips) if (Creds.Has(ip)) { Creds.Remove(ip); logins++; }
+            // 6. schedule and scheduled-run results
+            if (site && siteId != "") { try { Scheduler.Save(U.D("siteId", siteId, "remove", true)); } catch { } }
+            Scheduler.DropPending(siteId, site);
+            Log.Info("cleanup: " + (site ? "site " + siteName : ips.Count + " device(s)") + " - " + files + " file(s), " + dirs + " folder(s), " + lines + " line(s), " + logins + " login(s)");
+            return U.D("files", files, "folders", dirs, "lines", lines, "logins", logins);
+        }
+
+        /// <summary>removes the lines that mention one of the IPs; a CSV that is left with only its header is deleted</summary>
+        static int Strip(string file, List<string> ips, bool csv)
+        {
+            if (!Inside(file)) return 0;
+            var rx = ips.Select(IpRx).ToList();
+            var all = File.ReadAllLines(file, Encoding.UTF8);
+            var keepLines = new List<string>(); int n = 0;
+            for (int i = 0; i < all.Length; i++)
+            {
+                if ((!csv || i > 0) && rx.Any(r => r.IsMatch(all[i]))) { n++; continue; }
+                keepLines.Add(all[i]);
+            }
+            if (n == 0) return 0;
+            if (csv && keepLines.Count <= 1) File.Delete(file);
+            else File.WriteAllLines(file, keepLines, new UTF8Encoding(csv));
+            return n;
+        }
+    }
+
     static class Scheduler
     {
         static readonly object lk = new object();
@@ -1560,6 +1658,23 @@ namespace NetCollect
         }
 
         public static object List() { lock (lk) return Load(FilePath).Values.ToList(); }
+
+        /// <summary>drops scheduled-run results of a deleted site, and results whose collected folder no longer exists</summary>
+        public static void DropPending(string siteId, bool site)
+        {
+            lock (lk)
+            {
+                var d = Load(PendingPath); bool changed = false;
+                foreach (string k in d.Keys.ToList())
+                {
+                    var o = d[k] as Dictionary<string, object>; if (o == null) continue;
+                    string rel = U.S(o, "path");
+                    bool gone = (site && U.S(o, "siteId") == siteId) || (rel != "" && !Directory.Exists(Path.Combine(App.DataDir, "collected", rel)));
+                    if (gone) { d.Remove(k); changed = true; }
+                }
+                if (changed) Store(PendingPath, d);
+            }
+        }
 
         public static void Save(Dictionary<string, object> b)
         {
@@ -1955,6 +2070,9 @@ namespace NetCollect
                     case "/api/schedule/ack":
                         Scheduler.Ack(U.S(b, "id"));
                         HttpServer.SendJson(s, U.D("ok", true));
+                        return;
+                    case "/api/cleanup":
+                        HttpServer.SendJson(s, Cleanup.Run(b));
                         return;
                     case "/api/ping/start":
                         {

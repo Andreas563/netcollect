@@ -133,7 +133,7 @@ async function deleteDevices(ids) {
   const cables = P.links.filter(l => list.some(s => l.a.sw === s.id || l.b.sw === s.id)).length;
   const names = list.slice(0, 12).map(s => `<li>${esc(s.hostname)}${s.ip ? ` <span class="muted">${esc(s.ip)}</span>` : ''}</li>`).join('') + (list.length > 12 ? `<li class="muted">… and ${list.length - 12} more</li>` : '');
   if (!await confirmBox(list.length === 1 ? 'Remove device' : `Remove ${list.length} devices`,
-    `<ul style="margin:0 0 10px;padding-left:18px;max-height:220px;overflow:auto">${names}</ul>${cables} cable(s) are removed with them. They are not added again from LLDP or gateway data; collecting a device again brings it back. Site settings lists removed devices.`, 'Remove', true)) return false;
+    `<ul style="margin:0 0 10px;padding-left:18px;max-height:220px;overflow:auto">${names}</ul>${cables} cable(s) are removed with them. They are not added again from LLDP or gateway data; collecting a device again brings it back. Site settings lists removed devices.${APP ? '<br><br>Their files in the data folder are deleted too: collected output, scan rows, scheduled-run results, log lines and saved logins.' : ''}`, 'Remove', true)) return false;
   const set = new Set(list.map(s => s.id));
   for (const sw of list) {
     rememberRemoved(sw);
@@ -144,6 +144,7 @@ async function deleteDevices(ids) {
   if (ui.sel && set.has(ui.sel.id)) ui.sel = null;
   for (const id of set) ui.multi.delete(id);
   save(); render(); toast(`${list.length} device(s) removed.`);
+  cleanupFiles(list[0].siteId, list, false);
   return true;
 }
 
@@ -254,4 +255,16 @@ function removedHtml(st) {
   const r = st.removed || []; if (!r.length) return '';
   return `<label>Removed devices</label><div><div class="muted" style="font-size:12px;margin-bottom:4px">Not added again from LLDP or gateway data.</div>
     <div style="max-height:140px;overflow:auto">${r.map((x, i) => `<div class="row" style="gap:6px;margin-bottom:3px"><span>${esc(x.name)}</span><span class="muted mono">${esc(x.ip)}</span><a href="#" data-restore="${i}" style="margin-left:auto">allow again</a></div>`).join('')}</div></div>`;
+}
+
+/* ---------- delete the local files of removed devices / sites (program only) ---------- */
+async function cleanupFiles(siteId, devices, wholeSite, siteName, keepSites) {
+  if (!APP) return;
+  const st = P.sites.find(s => s.id === siteId);
+  const keepIps = [...new Set(P.switches.map(s => s.ip).filter(Boolean))];   // IPs still used by other devices
+  try {
+    const r = await api('/api/cleanup', { siteId, siteName: siteName || st?.name || '', deleteSite: !!wholeSite, keepIps, keepSites: keepSites || P.sites.filter(x => x.id !== siteId).map(x => x.name), devices: devices.map(s => ({ ip: s.ip || '', hostname: s.hostname || '' })) });
+    const parts = [r.files && `${r.files} file(s)`, r.folders && `${r.folders} folder(s)`, r.lines && `${r.lines} line(s) in scans/logs`, r.logins && `${r.logins} saved login(s)`].filter(Boolean);
+    if (parts.length) toast('Cleaned up in the data folder: ' + parts.join(', ') + '.');
+  } catch (e) { toast('Clean-up of the data folder failed: ' + esc(e.message), { err: true }); }
 }

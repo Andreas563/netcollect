@@ -6,7 +6,7 @@
 
   Needs: Python 3 (builds the single-file page), .NET Framework 4.x csc.exe (part of Windows),
          Inno Setup 6 for the installer (installed with Chocolatey when missing and -InstallInno is given).
-  Output: build\ (program files)  and  dist\NETCOLLECT-Setup-<version>.exe, dist\NETCOLLECT.html, SHA256SUMS.txt
+  Output: build\ (program files)  and  dist\NETCOLLECT-Setup-<version>.exe, SHA256SUMS.txt
 #>
 param([switch]$NoSetup, [switch]$InstallInno)
 $ErrorActionPreference = 'Stop'
@@ -29,7 +29,6 @@ if (-not $py) { throw 'Python 3 is needed to build the page (web\build.py).' }
 Push-Location "$Root\web"
 & $py.Source build.py "$Root\build\app\index.html"; if ($LASTEXITCODE) { throw 'page build failed' }
 Pop-Location
-Copy-Item "$Root\build\app\index.html" "$Root\dist\NETCOLLECT.html"
 Write-Host '[ok] page'
 
 # ---- program -----------------------------------------------------------------------------------
