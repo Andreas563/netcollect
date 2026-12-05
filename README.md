@@ -14,7 +14,10 @@ Spanning tree, LLDP, interfaces, time/NTP and reachability. Everything stays on 
 - **Spanning tree**: root bridge, port roles, topology-change counters and a trail to the source, edge ports, BPDU guard/filter per port, and the BPDU-guard re-enable timer.
 - **Interfaces**: errors, CRC, drops, Rx/Tx traffic, untagged/tagged VLANs, 802.1X and fibre optic levels (DOM). Problems are flagged red or amber.
 - **Time & NTP**: device clock vs. this PC (red flag above 2 minutes), NTP servers, sync state and time zone.
-- **Ping**: every device is pinged every minute while the window is open.
+- **Ping** tab: continuous ping of all or selected devices. You set the interval, the number of pings (10, 100, 1 000, 10 000 or unlimited), the timeout and the packet size. It shows live state, min/avg/max ms, TTL, sent/succeeded/failed, % failed, current and maximum consecutive failures, time since the last success and timestamps. Export as CSV or as a text report. Limits per run: 1 024 devices, 64 pings in flight and 400 pings/s, so memory use stays flat.
+- **MAC vendors** come from the official IEEE registry, downloaded at build time. They cover network, firewall, Wi-Fi, IP phone, camera, printer, server, PC, IoT, AV and UPS vendors, and are shown for devices, LLDP neighbours and endpoints.
+- **No duplicates**: every device has a UUID. Collected output is matched to an existing device by serial number, then by the IP it was collected from, base MAC, LLDP MAC, management IP and name. Existing duplicates are merged automatically. Devices you remove are not re-added from LLDP.
+- **Multi-select**: in the topology, use ⬚ Select or Shift+drag for a box, Shift/Ctrl-click to add or remove one device, and Ctrl+A for all. The Devices table has checkboxes. You can bulk edit (type, vendor, role, site, notes), collect, set logins, arrange and remove.
 - **Insights per device**, exportable as a Markdown report. Each finding comes with a suggested configuration that you review and apply yourself.
 - **Collect all + schedule** (daily or every N hours) and optional start with Windows.
 - **Per-device logins**, encrypted with Windows DPAPI. Double-click a device to open an SSH session (Windows Terminal or SecureCRT).
@@ -67,6 +70,7 @@ powershell -ExecutionPolicy Bypass -File tools\build.ps1 -NoSetup # program + pa
 | Folder | Content |
 |---|---|
 | `src/` | Windows program (C# 5, .NET Framework 4.x, no external dependencies): tray app, local web server, SSH collector (ConPTY + OpenSSH), scheduler, DPAPI logins |
+| `tools/gen_oui.py` | builds the MAC vendor table from the IEEE registry |
 | `web/` | the interface: `parser.js` (vendor output parsers), `app*.js`, `index.src.html`, `build.py` builds one self-contained HTML file; `test.js` parser tests |
 | `installer/` | Inno Setup script |
 | `assets/` | logo and icon |

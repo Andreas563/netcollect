@@ -452,7 +452,108 @@ async function pingSite(manual) {
   } catch (e) { if (manual) toast('Ping failed: ' + e.message, { err: true }); }
   finally { pingBusy = false; }
 }
-if (APP) {
-  setTimeout(() => { if (setting('autoPing', true)) pingSite(false); }, 2500);
-  setInterval(() => { if (document.visibilityState === 'visible' && setting('autoPing', true)) pingSite(false); }, 60000);
+if (APP) setTimeout(() => pingPoll(true), 1500);   // a ping run may still be going in the program
+
+/* ---------- Ping tab: continuous ping with troubleshooting statistics (runs in the program) ---------- */
+const PINGRUN = { st: null, timer: null };
+function pingOpts() { P.settings ||= {}; const o = (P.settings.ping ||= {}); o.interval ??= 1; o.count ??= 1000; o.timeout ??= 1000; o.size ??= 32; o.scope ??= 'all'; return o; }
+function pingTargets() {
+  const o = pingOpts();
+  const list = o.scope === 'sel' && multiList().length ? multiList() : siteSw();
+  return list.filter(s => s.ip && isIp(s.ip));
+}
+function devByIp(ip) { return siteSw().find(s => s.ip === ip) || P.switches.find(s => s.ip === ip) || null; }
+async function pingPoll(once) {
+  clearTimeout(PINGRUN.timer);
+  try { PINGRUN.st = await api('/api/ping/status'); } catch (e) { return; }
+  const st = PINGRUN.st;
+  for (const r of st.rows || []) if (r.sent) PING[r.ip] = { ms: r.status === 'Success' ? r.lastMs : -1, t: Date.parse(r.lastTime) || Date.now() };
+  if (ui.tab === 'ping') paintPing(); else if (ui.tab === 'topology' && (st.rows || []).length) drawTopo();
+  $('#nav [data-tab=ping]')?.classList.toggle('live', !!st.running);
+  // live: on the Ping tab the table follows the run (every 0.5–1 s); elsewhere only the topology dots are refreshed
+  if (st.running) PINGRUN.timer = setTimeout(pingPoll, ui.tab === 'ping' ? Math.min(1000, Math.max(500, st.intervalMs || 1000)) : 3000);
+  else if (ui.tab === 'ping' && (st.rows || []).length) PINGRUN.timer = setTimeout(() => { if (ui.tab === 'ping' && !PINGRUN.st?.running) paintPing(); }, 5000);
+  else if (!once && ui.tab !== 'ping') renderNav();
+}
+const agoTxt = iso => { if (!iso) return ''; const s = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000)); return s < 60 ? s + ' s ago' : s < 3600 ? Math.floor(s / 60) + ' min ' + (s % 60) + ' s ago' : fmtAgo(s) + ' ago'; };
+const hms = iso => iso ? new Date(iso).toLocaleTimeString([], { hour12: false }) + '.' + String(new Date(iso).getMilliseconds()).padStart(3, '0') : '';
+function renderPing(pg) {
+  if (!APP) { pg.innerHTML = '<h2>Ping</h2><p class="lead">Pinging needs the NETCOLLECT program – the standalone page cannot send ICMP.</p>'; return; }
+  const o = pingOpts(); const sel = multiList().length;
+  const opt = (id, vals, cur, lab) => `<select id="${id}">${vals.map(([v, l]) => `<option value="${v}" ${String(v) === String(cur) ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+  pg.innerHTML = `<h2>Ping · ${esc(site().name)}</h2>
+    <p class="lead">Continuous ping (ICMP echo) from this PC with statistics for troubleshooting. The program keeps pinging while you use other tabs; results stay until you start a new run or reset.</p>
+    <div class="card"><div class="row" style="gap:14px;flex-wrap:wrap;align-items:flex-end">
+      <label class="fld">Devices<select id="pgScope"><option value="all" ${o.scope !== 'sel' ? 'selected' : ''}>All with an IP in this site (${siteSw().filter(s => s.ip).length})</option><option value="sel" ${o.scope === 'sel' ? 'selected' : ''} ${sel ? '' : 'disabled'}>Selected devices (${sel})</option></select></label>
+      <label class="fld">Seconds between pings${opt('pgInt', [[0.2, '0.2 s'], [0.5, '0.5 s'], [1, '1 s'], [2, '2 s'], [5, '5 s'], [10, '10 s'], [30, '30 s'], [60, '60 s']], o.interval)}</label>
+      <label class="fld">Total pings${opt('pgCnt', [[10, '10'], [100, '100'], [1000, '1 000'], [10000, '10 000'], [0, 'Unlimited']], o.count)}</label>
+      <label class="fld">Timeout${opt('pgTo', [[500, '500 ms'], [1000, '1 000 ms'], [2000, '2 000 ms'], [5000, '5 000 ms']], o.timeout)}</label>
+      <label class="fld">Packet size${opt('pgSz', [[32, '32 bytes'], [64, '64 bytes'], [512, '512 bytes'], [1472, '1 472 bytes (MTU test)']], o.size)}</label>
+      <div class="row" style="gap:6px"><button class="btn primary" id="pgStart">▶ Start</button><button class="btn" id="pgStop">■ Stop</button><button class="btn" id="pgReset">Reset</button><button class="btn" id="pgCsv" title="All statistics as a CSV file (opens in Excel)">Export CSV</button><button class="btn" id="pgTxt" title="Readable report for a ticket or e-mail">Export report</button></div>
+    </div><div id="pgState" class="muted" style="margin-top:10px;font-size:12.5px"></div></div>
+    <div id="pgTbl" style="margin-top:12px"></div>`;
+  const keep = () => { o.scope = $('#pgScope').value; o.interval = +$('#pgInt').value; o.count = +$('#pgCnt').value; o.timeout = +$('#pgTo').value; o.size = +$('#pgSz').value; save(); };
+  ['#pgScope', '#pgInt', '#pgCnt', '#pgTo', '#pgSz'].forEach(i => $(i).onchange = keep);
+  $('#pgStart').onclick = async () => {
+    keep(); let ips = [...new Set(pingTargets().map(s => s.ip))];
+    if (!ips.length) return toast('No devices with an IP address to ping.', { err: true });
+    if (ips.length > 1024) { toast(`Only the first 1 024 of ${ips.length} devices are pinged (limit of one run).`, { err: true }); ips = ips.slice(0, 1024); }
+    try { PINGRUN.st = await api('/api/ping/start', { ips, interval: o.interval, count: o.count, timeout: o.timeout, size: o.size }); pingPoll(); toast(`Pinging ${ips.length} device(s).`); } catch (e) { toast('Ping failed: ' + esc(e.message), { err: true }); }
+  };
+  $('#pgStop').onclick = async () => { PINGRUN.st = await api('/api/ping/stop'); paintPing(); renderNav(); };
+  $('#pgReset').onclick = async () => { PINGRUN.st = await api('/api/ping/reset'); paintPing(); renderNav(); };
+  $('#pgCsv').onclick = () => {
+    const rows = PINGRUN.st?.rows || []; if (!rows.length) return toast('Nothing to export yet.');
+    const h = ['device', 'ip', 'state', 'last_status', 'last_ms', 'min_ms', 'avg_ms', 'max_ms', 'ttl', 'sent', 'succeeded', 'failed', 'pct_failed', 'consecutive_fails', 'max_consecutive_fails', 'last_success', 'last_failure', 'last_ping'];
+    const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const lines = rows.map(r => [devByIp(r.ip)?.hostname || '', r.ip, r.status === 'Success' ? 'up' : r.sent ? 'down' : '', r.status, r.lastMs, r.minMs, r.avgMs, r.maxMs, r.ttl, r.sent, r.ok, r.fail, r.sent ? (100 * r.fail / r.sent).toFixed(2) : '', r.consecFail, r.maxConsecFail, r.lastOk || '', r.lastFail || '', r.lastTime || ''].map(q).join(','));
+    download(`${safeName(site().name)}-ping-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '')}.csv`, [h.join(','), ...lines].join('\r\n'), 'text/csv');
+  };
+  $('#pgTxt').onclick = () => {
+    const st = PINGRUN.st, rows = st?.rows || []; if (!rows.length) return toast('Nothing to export yet.');
+    const pad = (v, n) => String(v ?? '').padEnd(n), lp = (v, n) => String(v ?? '').padStart(n);
+    const ms = v => v == null || v < 0 ? '-' : v;
+    let t = `NETCOLLECT ping report – ${site().name}\nGenerated: ${new Date().toLocaleString()}\nRun: started ${st.started ? new Date(st.started).toLocaleString() : '-'}${st.stopped ? ', stopped ' + new Date(st.stopped).toLocaleString() : st.running ? ', still running' : ''}\n`;
+    t += `Options: every ${st.intervalMs / 1000} s, ${st.count ? st.count + ' pings' : 'unlimited'}, timeout ${st.timeoutMs} ms, ${st.size} bytes\n\n`;
+    t += pad('Device', 28) + pad('IP', 16) + pad('State', 7) + lp('Sent', 7) + lp('OK', 7) + lp('Fail', 6) + lp('%fail', 7) + lp('Min', 6) + lp('Avg', 7) + lp('Max', 6) + lp('TTL', 5) + lp('MaxCons', 8) + '  Last success\n' + '-'.repeat(140) + '\n';
+    for (const r of rows) t += pad((devByIp(r.ip)?.hostname || '').slice(0, 27), 28) + pad(r.ip, 16) + pad(r.status === 'Success' ? 'up' : r.sent ? 'DOWN' : '', 7) + lp(r.sent, 7) + lp(r.ok, 7) + lp(r.fail, 6) + lp(r.sent ? (100 * r.fail / r.sent).toFixed(1) : '', 7) + lp(ms(r.minMs), 6) + lp(ms(r.avgMs), 7) + lp(ms(r.maxMs), 6) + lp(r.ttl >= 0 ? r.ttl : '-', 5) + lp(r.maxConsecFail, 8) + '  ' + (r.lastOk ? new Date(r.lastOk).toLocaleString() : 'never') + '\n';
+    const bad = rows.filter(r => r.fail);
+    if (bad.length) { t += '\nDevices with failures:\n'; for (const r of bad) t += `  ${devByIp(r.ip)?.hostname || r.ip} (${r.ip}): ${r.fail} of ${r.sent} failed, max ${r.maxConsecFail} in a row, last failure ${r.lastFail ? new Date(r.lastFail).toLocaleString() : '-'} (${r.status === 'Success' ? 'now up' : r.status})\n`; }
+    download(`${safeName(site().name)}-ping-report.txt`, t, 'text/plain');
+  };
+  paintPing(); pingPoll();
+}
+function paintPing() {
+  const st = PINGRUN.st; const box = $('#pgTbl'), stt = $('#pgState'); if (!box) return;
+  const rows = st?.rows || [];
+  if (stt) {
+    const maxSent = Math.max(0, ...rows.map(r => r.sent));
+    stt.innerHTML = !st || !st.started ? 'Not started. Limits per run: 1 024 devices, 64 pings in flight at a time, 400 pings per second in total – with many devices the interval is stretched automatically.' : `${st.running ? '<span class="flag ok">● running</span>' : '<span class="flag">finished / stopped</span>'} &nbsp;Started ${esc(new Date(st.started).toLocaleTimeString())}${st.stopped ? ' · stopped ' + esc(new Date(st.stopped).toLocaleTimeString()) : ''} · every ${st.intervalMs / 1000} s${st.intervalMs > pingOpts().interval * 1000 + 1 ? ` (stretched from ${pingOpts().interval} s for ${rows.length} devices)` : ''} · ${fmtN(maxSent)} of ${st.count ? fmtN(st.count) : '∞'} pings per device · timeout ${st.timeoutMs} ms · ${st.size} bytes`;
+    const b1 = $('#pgStart'), b2 = $('#pgStop'); if (b1) b1.disabled = !!st?.running; if (b2) b2.disabled = !st?.running;
+  }
+  const ms = v => v == null || v < 0 ? '<span class="dim">–</span>' : v + ' ms';
+  const cols = [
+    { k: 'd', h: 'Device', v: r => devByIp(r.ip)?.hostname || '', html: r => { const d = devByIp(r.ip); return d ? swLink(d) : '<span class="dim">–</span>'; } },
+    { k: 'ip', h: 'IP', v: r => r.ip, sv: r => r.ip.split('.').map(x => x.padStart(3, '0')).join('.'), html: r => `<span class="mono">${esc(r.ip)}</span>` },
+    { k: 's', h: 'State', v: r => r.status === 'Success' ? 0 : r.sent ? 1 : 2, html: r => !r.sent ? '<span class="dim">waiting</span>' : r.status === 'Success' ? '<span class="flag ok">● up</span>' : `<span class="flag crit">● down</span> <span class="muted" style="font-size:11px">${esc(r.status)}</span>` },
+    { k: 'lm', h: 'Last reply', v: r => r.lastMs, html: r => ms(r.status === 'Success' ? r.lastMs : -1) },
+    { k: 'mn', h: 'Min', v: r => r.minMs, html: r => ms(r.minMs) },
+    { k: 'av', h: 'Avg', v: r => r.avgMs, html: r => ms(r.avgMs) },
+    { k: 'mx', h: 'Max', v: r => r.maxMs, html: r => ms(r.maxMs) },
+    { k: 'ttl', h: 'TTL', v: r => r.ttl, html: r => r.ttl >= 0 ? esc(r.ttl) : '<span class="dim">–</span>' },
+    { k: 'se', h: 'Sent', v: r => r.sent, html: r => fmtN(r.sent) },
+    { k: 'ok', h: 'Succeeded', v: r => r.ok, html: r => fmtN(r.ok) },
+    { k: 'fa', h: 'Failed', v: r => r.fail, html: r => r.fail ? `<b style="color:var(--red)">${fmtN(r.fail)}</b>` : '0' },
+    { k: 'pf', h: '% failed', v: r => r.sent ? r.fail / r.sent : 0, html: r => { if (!r.sent) return ''; const p = 100 * r.fail / r.sent; return `<span style="color:${p >= 5 ? 'var(--red)' : p > 0 ? 'var(--amber)' : 'inherit'}">${p.toFixed(p && p < 1 ? 2 : 1)} %</span>`; } },
+    { k: 'cf', h: 'Consecutive fails now', v: r => r.consecFail, html: r => r.consecFail ? `<b style="color:var(--red)">${r.consecFail}</b>` : '0' },
+    { k: 'mcf', h: 'Max consecutive fails', v: r => r.maxConsecFail, html: r => r.maxConsecFail ? `<span style="color:var(--amber)">${r.maxConsecFail}</span>` : '0' },
+    { k: 'lo', h: 'Since last success', v: r => r.lastOk ? -Date.parse(r.lastOk) : -1e15, html: r => r.lastOk ? `<span title="${esc(r.lastOk)}">${agoTxt(r.lastOk)}</span>` : (r.sent ? '<span style="color:var(--red)">never</span>' : '') },
+    { k: 'lf', h: 'Last failure', v: r => r.lastFail || '', html: r => r.lastFail ? `<span class="mono" title="${esc(r.lastFail)}">${hms(r.lastFail)}</span>` : '' },
+    { k: 'lt', h: 'Last ping', v: r => r.lastTime || '', html: r => `<span class="mono">${hms(r.lastTime)}</span>` },
+  ];
+  // keep the scroll position while the table is refreshed
+  const w0 = $('.tbl-wrap', box), sl = w0?.scrollLeft || 0, stp = w0?.scrollTop || 0;
+  box.innerHTML = rows.length ? tableHtml('ping', cols, rows) : '<p class="muted">Choose the options and press Start.</p>';
+  const w1 = $('.tbl-wrap', box); if (w1) { w1.scrollLeft = sl; w1.scrollTop = stp; }
+  bindSort(box, paintPing); bindGoto(box);
 }

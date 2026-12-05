@@ -24,6 +24,7 @@ function renderSwitches(pg) {
   const id = curInst(); const R = rootInfo();
   const rows = siteSw().filter(s => !ui.filter || (s.hostname + ' ' + s.ip + ' ' + s.model).toLowerCase().includes(ui.filter.toLowerCase()));
   const cols = [
+    { k: '_x', h: `<input type="checkbox" id="swAll" title="Select all shown" ${rows.length && rows.every(r => ui.multi.has(r.id)) ? 'checked' : ''}>`, v: () => '', html: s => `<input type="checkbox" data-pick="${s.id}" ${ui.multi.has(s.id) ? 'checked' : ''}>` },
     { k: 'h', h: 'Hostname', v: s => s.hostname, html: s => `<input type="text" data-id="${s.id}" data-f="hostname" value="${esc(s.hostname)}">` },
     { k: 'ip', h: 'Mgmt IP', v: s => s.ip, sv: s => (s.ip || '').split('.').map(x => x.padStart(3, '0')).join('.'), html: s => `<input type="text" data-id="${s.id}" data-f="ip" value="${esc(s.ip || '')}" placeholder="–" style="font-family:var(--mono)">` },
     { k: 'v', h: 'Vendor', v: s => s.vendor, html: s => `<select data-id="${s.id}" data-f="vendor">${Object.entries(VENDORS).map(([k, v]) => `<option value="${k}" ${s.vendor === k ? 'selected' : ''}>${v}</option>`).join('')}<option value="" ${!s.vendor ? 'selected' : ''}>–</option></select>` },
@@ -32,6 +33,8 @@ function renderSwitches(pg) {
     { k: 'r', h: 'Role', v: s => s.role, html: s => `<select data-id="${s.id}" data-f="role">${ROLES.map(r => `<option ${s.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select>` },
     { k: 'ty', h: 'Type', v: s => s.kind || 'switch', html: s => `<select data-id="${s.id}" data-f="kind">${[['switch', 'Switch'], ['router', 'Router/GW'], ['firewall', 'Firewall'], ['ap', 'Access point']].map(([k, l]) => `<option value="${k}" ${(s.kind || 'switch') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>` },
     ...(APP ? [{ k: 'lg', h: 'Login', v: s => credFor(s.ip)?.user || '', html: s => s.ip ? `<a href="#" data-login="${s.id}">${loginLabel(s)}</a>` : '' }] : []),
+    { k: 'sn', h: 'Serial', v: s => devSerial(s), html: s => `<span class="mono">${esc(devSerial(s))}</span>` },
+    { k: 'mv', h: 'MAC vendor', v: s => macVendor(devMac(s))?.name || '', html: s => devMac(s) ? `<span class="mono" style="font-size:11.5px">${esc(devMac(s))}</span><br>${macVendorHtml(devMac(s), false)}` : '' },
     { k: 'st', h: 'Status', v: s => s.stub ? 'LLDP only' : s.data ? 'collected' : 'manual', html: s => s.stub ? '<span class="badge">LLDP only</span>' : s.data ? `<span class="badge ok">collected</span>` : '<span class="badge info">manual</span>' },
     { k: 'p', h: 'STP', v: s => s.data?.stp?.protocol || '' },
     { k: 'bp', h: 'Bridge prio', v: s => inst(s, id)?.bridgePrio, html: s => R.sw?.id === s.id ? `<b style="color:var(--amber)">${inst(s, id)?.bridgePrio ?? '?'} ROOT</b>` : esc(inst(s, id)?.bridgePrio ?? '') },
@@ -46,8 +49,22 @@ function renderSwitches(pg) {
     <div class="row" style="margin-bottom:10px"><input type="text" id="swFilter" placeholder="Filter…" value="${esc(ui.filter)}" style="width:220px">
     <button class="btn primary" onclick="addSwitchDialog()">＋ Add device</button><button class="btn" id="bulkAdd">Paste list…</button>
     <span class="muted" style="margin-left:auto">${rows.length} device(s) · ${rows.filter(s => s.ip).length} with IP</span></div>
+    <div id="bulkBar" class="bulkbar" style="${rows.some(r => ui.multi.has(r.id)) ? '' : 'display:none'}"><b id="bulkN"></b>
+      <button class="btn sm" id="bkEdit">✎ Edit…</button>${APP ? '<button class="btn sm" id="bkCollect">⟳ Collect</button><button class="btn sm" id="bkLogin">🔑 Login…</button>' : ''}
+      <button class="btn sm" id="bkShow">◎ Show in topology</button><button class="btn sm danger" id="bkDel">✕ Remove</button><button class="btn ghost sm" id="bkClear">Clear selection</button></div>
     ${tableHtml('sw', cols, rows)}`;
   bindSort(pg, () => renderSwitches(pg)); bindGoto(pg);
+  const picked = () => rows.filter(r => ui.multi.has(r.id));
+  const syncBar = () => { const n = picked().length; $('#bulkBar').style.display = n ? '' : 'none'; $('#bulkN').textContent = `${n} selected`; const all = $('#swAll'); all.checked = n > 0 && n === rows.length; all.indeterminate = n > 0 && n < rows.length; };
+  $('#swAll').onclick = e => { e.stopPropagation(); rows.forEach(r => e.target.checked ? ui.multi.add(r.id) : ui.multi.delete(r.id)); $$('[data-pick]', pg).forEach(c => c.checked = e.target.checked); syncBar(); };
+  $$('[data-pick]', pg).forEach(c => c.onchange = () => { c.checked ? ui.multi.add(c.dataset.pick) : ui.multi.delete(c.dataset.pick); syncBar(); });
+  $('#bkEdit').onclick = () => bulkEditDialog(picked());
+  if ($('#bkCollect')) $('#bkCollect').onclick = () => startCollect(picked().filter(s => s.ip));
+  if ($('#bkLogin')) $('#bkLogin').onclick = () => bulkLoginDialog(picked());
+  $('#bkDel').onclick = () => deleteDevices(picked().map(s => s.id));
+  $('#bkClear').onclick = () => { ui.multi.clear(); renderSwitches(pg); };
+  $('#bkShow').onclick = () => { selectIds(picked().map(s => s.id), false); go('topology'); };
+  syncBar();
   $('#swFilter').oninput = e => { ui.filter = e.target.value; renderSwitches(pg); const f = $('#swFilter'); f.focus(); f.setSelectionRange(f.value.length, f.value.length); };
   $$('[data-f]', pg).forEach(inp => inp.onchange = () => { const s = swById(inp.dataset.id); s[inp.dataset.f] = inp.value.trim(); if (inp.dataset.f === 'ip' || inp.dataset.f === 'vendor') { if (s.stub && s.ip) { /* keep stub until collected */ } } save(); renderSites(); });
   $$('[data-del]', pg).forEach(a => a.onclick = e => { e.preventDefault(); deleteSwitch(a.dataset.del).then(() => {}); });
@@ -118,6 +135,7 @@ function renderLldp(pg) {
     { k: 'n', h: 'Neighbour', v: r => r.n.sysName || r.n.chassis, html: r => r.t ? swLink(r.t) + (r.t.stub ? ' <span class="badge">LLDP only</span>' : '') : esc(r.n.sysName || r.n.chassis || '') },
     { k: 'p', h: 'Neighbour port', v: r => r.n.portId, html: r => `<span class="mono">${esc(r.n.portId || '')}</span>${r.n.portDesc && r.n.portDesc !== r.n.portId ? ' <span class="muted">' + esc(r.n.portDesc) + '</span>' : ''}` },
     { k: 'ip', h: 'Mgmt IP', v: r => r.n.mgmt, html: r => `<span class="mono">${esc(r.n.mgmt || '')}</span>` },
+    { k: 'mv', h: 'MAC vendor', v: r => macVendor(r.n.chassisMac || r.n.chassis)?.name || '', html: r => { const m = r.n.chassisMac || normMac(r.n.chassis); return m ? `<span class="mono" style="font-size:11.5px">${esc(m)}</span><br>${macVendorHtml(m)}` : ''; } },
     { k: 'c', h: 'Type', v: r => r.sw ? 'switch' : 'endpoint', html: r => r.sw ? '<span class="badge info">switch</span>' : `<span class="muted">${esc(r.n.caps || r.n.platform || 'endpoint')}</span>` },
     { k: 'd', h: 'Port description', v: r => r.s.data.ports?.[r.n.key]?.desc || '' },
     { k: 'a', h: '', v: () => '', html: r => !r.t && r.sw ? `<button class="btn sm" data-addn="${esc(JSON.stringify({ h: r.n.sysName || r.n.chassis, ip: r.n.mgmt || '' }))}">Add</button>` : (r.t?.stub && r.n.mgmt && !r.t.ip ? `<button class="btn sm" data-setip="${r.t.id}" data-ip="${esc(r.n.mgmt)}">Use IP</button>` : '') },
@@ -348,9 +366,10 @@ async function openProjectFile(file) {
     for (const s of d.switches || []) { const n = { ...s, id: uid(), siteId: map[s.siteId] }; swMap[s.id] = n.id; P.switches.push(n); }
     for (const l of d.links || []) P.links.push({ ...l, id: uid(), siteId: map[l.siteId], a: { ...l.a, sw: swMap[l.a.sw] }, b: { ...l.b, sw: swMap[l.b.sw] } });
     P.activeSiteId = map[d.sites[0].id];
+    for (const s of P.switches) if (Object.values(swMap).includes(s.id)) s.uuid = newUuid();
   }
   for (const s of P.sites) s._fitted = false;
-  ui.sel = null; save(); render(); toast('Project loaded.');
+  ui.sel = null; ui.multi.clear(); normalizeProject(); save(); render(); toast('Project loaded.');
 }
 
 /* ============================== global wiring ============================== */
@@ -366,9 +385,12 @@ document.addEventListener('dblclick', e => { if (e.target.closest('[data-site]')
 document.addEventListener('change', e => { if (e.target.id === 'instSel') { site().inst = e.target.value; save(); render(); } });
 document.addEventListener('keydown', e => {
   if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) || $('.modal-bg')) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && ['topology', 'switches'].includes(ui.tab)) { e.preventDefault(); selectIds(siteSw().map(s => s.id), false); if (ui.tab === 'topology') { drawTopo(); renderPanel(); } else renderMain(); return; }
+  if (e.key === 'Escape' && ui.multi.size) { ui.sel = null; ui.multi.clear(); if (ui.tab === 'topology') { drawTopo(); renderPanel(); } else renderMain(); return; }
   if (e.key === 'Escape') { if (ui.linkMode || ui.bgEdit) { ui.linkMode = false; ui.linkFrom = null; ui.bgEdit = false; render(); } else if (ui.sel) { ui.sel = null; drawTopo(); renderPanel(); } }
   if ((e.key === 'Delete' || e.key === 'Backspace') && ui.sel && ui.tab === 'topology') {
-    if (ui.sel.type === 'sw') deleteSwitch(ui.sel.id);
+    if (ui.sel.type === 'multi') deleteDevices(multiList().map(s => s.id));
+    else if (ui.sel.type === 'sw') deleteSwitch(ui.sel.id);
     else { const l = P.links.find(x => x.id === ui.sel.id); if (l) { P.links = P.links.filter(x => x !== l); ui.sel = null; save(); drawTopo(); renderPanel(); toast('Cable deleted.'); } }
   }
   if (e.key === 'f' && ui.tab === 'topology') fit();
@@ -399,6 +421,7 @@ async function init() {
     try { learnModelNames(); } catch (e) { }
     appChrome();
   }
+  normalizeProject();
   render();
   save(true);
 }

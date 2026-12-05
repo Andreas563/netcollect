@@ -2,7 +2,7 @@
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const uid = () => Math.random().toString(36).slice(2, 10);
+const uid = () => newUuid();   // every site, device and cable gets a UUID
 const { normPort, normMac, shortName, isIp } = Parser;
 const VENDORS = { cisco: 'Cisco', aruba: 'Aruba (ProVision)', arubacx: 'Aruba AOS-CX', fortinet: 'FortiSwitch', unknown: 'Unknown' };
 const VCOLOR = { cisco: '#1ba0d7', aruba: '#ff8300', arubacx: '#01a982', fortinet: '#d0453f', unknown: '#6b7785', '': '#6b7785' };
@@ -172,6 +172,7 @@ function relink(sid = site().id) {
       let t = findSwitchFor(sid, n, sw.id);
       if (t && n.sysName && !/\.\.\.$/.test(n.sysName) && /\.\.\.$/.test(t.hostname)) t.hostname = n.sysName;   // full name now known
       if (t && n.mgmt && !t.ip) t.ip = n.mgmt;
+      if (!t && isRemoved(sid, neighborKeys(n))) continue;
       if (!t) {
         const kind = classifyNeighbor(sw, n, sid);
         if (kind === 'switch' && (n.sysName || n.chassis)) {
@@ -233,6 +234,8 @@ const AP_RX = /\bAP\b|^AP[-_ ]|[-_]AP[-_]?\d|access ?point|\bwlan\b|\bIAP\b|arub
 function classifyNeighbor(sw, n, sid) {
   const txt = [n.sysName, n.platform, n.portDesc].join(' ');
   if (FW_RX.test(txt) && !/fortiswitch|fortiap|\bFS-?\d|\bFAP/i.test(txt)) return 'firewall';
+  const mv = macVendor(n.chassisMac || n.chassis);
+  if (mv?.type === 'firewall' && !looksLikeSwitchNeighbor(sw, n)) return 'firewall';
   const c0 = n.caps || '';
   if (!looksLikeSwitchNeighbor(sw, n) && (/\b(W|WLAN|WLAN Access Point)\b/i.test(c0) || (/^[A-Z]+$/.test(c0) && c0.includes('W')) || AP_RX.test(txt + ' ' + (n.portId || '')))) return 'ap';
   if (looksLikeSwitchNeighbor(sw, n)) return 'switch';
@@ -246,7 +249,8 @@ function createDevice(sid, n, near, kind) {
   const ex = ip && siteSw(sid).find(s => s.ip === ip);
   if (ex) { if (!ex.data && (!ex.kind || ex.kind === 'switch')) ex.kind = kind; return ex; }
   const pos = freeSpot(sid, (near?.x || 0), (near?.y || 0) + (kind === 'ap' ? 170 : -170));
-  const d = { id: uid(), siteId: sid, hostname: n.sysName || n.chassis || ip, ip, vendor: '', model: (n.platform || '').split(',')[0].slice(0, 60), role: 'other', kind, auto: true,
+  const mv = macVendor(n.chassisMac || n.chassis);
+  const d = { id: uid(), siteId: sid, hostname: n.sysName || (mv && !mv.random ? mv.name + ' ' : '') + (n.chassis || ip), ip, vendor: ouiToVendor(mv), model: (n.platform || '').split(',')[0].slice(0, 60), role: 'other', kind, auto: true,
     mac: n.chassisMac || '', x: pos.x, y: pos.y, notes: kind === 'ap' ? `on ${near?.hostname || ''} port ${n.local}` : (kind === 'firewall' ? 'Firewall' : 'Router') + ' seen via LLDP from ' + (near?.hostname || '') };
   P.switches.push(d);
   return d;
@@ -257,6 +261,7 @@ function linkGateways(sid) {
   for (const s of siteSw(sid)) { const g = s.data?.l3?.defaultGw; if (g) (users[g] ||= []).push(s); }
   for (const [gip, list] of Object.entries(users)) {
     let node = siteSw(sid).find(s => s.ip === gip);
+    if (!node && isRemoved(sid, ['ip:' + gip])) continue;
     if (!node) {
       const near = list.slice().sort((a, b) => (inst(a)?.rootCost ?? 1e12) - (inst(b)?.rootCost ?? 1e12))[0];
       const pos = freeSpot(sid, near.x, near.y - 190);
@@ -275,7 +280,8 @@ function linkGateways(sid) {
 }
 function createStub(sid, n, near) {
   const pos = freeSpot(sid, (near?.x || 0), (near?.y || 0) + 170);
-  const s = { id: uid(), siteId: sid, hostname: n.sysName || n.chassis, ip: n.mgmt || '', vendor: '', model: '', role: 'other', stub: true,
+  const mv = macVendor(n.chassisMac || n.chassis);
+  const s = { id: uid(), siteId: sid, hostname: n.sysName || (mv && !mv.random ? mv.name + ' ' : '') + (n.chassis || ''), ip: n.mgmt || '', vendor: ouiToVendor(mv), model: '', role: 'other', stub: true,
     mac: n.chassisMac || '', x: pos.x, y: pos.y, notes: 'Seen via LLDP from ' + (near?.hostname || '') };
   P.switches.push(s);
   return s;
@@ -290,18 +296,21 @@ function importText(text, fileName, opts = {}) {
     if (!s) { s = newSite(d.siteHint); P.sites.push(s); }
     sid = s.id;
   }
-  const macs = new Set(Object.values(d.stp.instances).map(i => i.bridgeMac).filter(Boolean));
-  let sw = siteSw(sid).find(s => shortName(s.hostname) === shortName(d.hostname)) ||
-    (d.mgmtIp && siteSw(sid).find(s => s.ip === d.mgmtIp)) ||
-    siteSw(sid).find(s => s.stub && [...swMacs(s)].some(m => macs.has(m)));
+  // same device = same serial number, collected IP, base MAC, MAC seen via LLDP, management IP or name
+  let sw = findDeviceForImport(sid, d);
   const isNew = !sw;
   if (!sw) {
     const ex = siteSw(sid); const pos = ex.length ? freeSpot(sid, Math.max(...ex.map(o => o.x)) + 240, Math.min(...ex.map(o => o.y))) : { x: 120, y: 120 };
-    sw = { id: uid(), siteId: sid, hostname: d.hostname, ip: '', vendor: '', model: '', role: guessRole(d.hostname), x: pos.x, y: pos.y, notes: '' };
+    const id = newUuid();
+    sw = { id, uuid: id, siteId: sid, hostname: d.hostname, ip: '', vendor: '', model: '', role: guessRole(d.hostname), x: pos.x, y: pos.y, notes: '' };
     P.switches.push(sw);
   }
   sw.hostname = d.hostname || sw.hostname;
-  sw.ip = sw.ip || d.mgmtIp || '';
+  sw.ip = sw.ip || (isIp(d.target) ? d.target : '') || d.mgmtIp || '';
+  const sn = normSerial(d.serial); if (sn) sw.serial = sn;
+  if (d.baseMac) sw.mac = d.baseMac;
+  sw.uuid ||= newUuid();
+  unremove(sid, sw);
   if (d.mgmtIp && sw.stub) sw.ip = d.mgmtIp;
   sw.vendor = d.vendor !== 'unknown' ? d.vendor : (sw.vendor || 'unknown');
   sw.model = d.model || sw.model || '';
@@ -309,8 +318,10 @@ function importText(text, fileName, opts = {}) {
   sw.data = d;
   sw.importedAt = new Date().toISOString();
   relink(sid);
+  const merged = dedupeDevices(sid);
+  if (merged && !P.switches.includes(sw)) sw = siteSw(sid).find(s => s.data === d) || sw;
   try { learnModelNames(); } catch (e) { }
-  return { sw, isNew, d, sid };
+  return { sw, isNew: isNew && !merged, d, sid };
 }
 function guessRole(h) {
   h = String(h || '').toLowerCase();

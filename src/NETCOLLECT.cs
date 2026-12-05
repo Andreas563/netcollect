@@ -35,15 +35,15 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyTitle("NETCOLLECT")]
 [assembly: System.Reflection.AssemblyProduct("NETCOLLECT")]
 [assembly: System.Reflection.AssemblyDescription("Read-only network collector and topology viewer")]
-[assembly: System.Reflection.AssemblyVersion("3.0.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("3.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("3.1.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("3.1.0.0")]
 
 namespace NetCollect
 {
     // ------------------------------------------------------------------ application / tray
     static class App
     {
-        public const string Version = "3.0.0";
+        public const string Version = "3.1.0";
         public static string ProgramDir, DataDir, Token, SshPath, SshVersion = "";
         public static int Port;
         public static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
@@ -1390,6 +1390,146 @@ namespace NetCollect
 
 
     // ------------------------------------------------------------------ scheduled collection (runs while the program is in the tray)
+
+    /// <summary>Continuous ping (ICMP echo) for troubleshooting. Read-only: only echo requests are sent. Results are kept in memory.</summary>
+    static class PingMonitor
+    {
+        class PStat
+        {
+            public string Ip;
+            public long Sent, Ok, Fail, LastMs = -1, MinMs = -1, MaxMs = -1;
+            public double SumMs;
+            public int Ttl = -1, ConsecFail, MaxConsecFail;
+            public string LastStatus = "";
+            public DateTime LastOk = DateTime.MinValue, LastTime = DateTime.MinValue, LastFail = DateTime.MinValue;
+        }
+        static readonly object Gate = new object();
+        static Dictionary<string, PStat> stats = new Dictionary<string, PStat>();
+        static List<string> order = new List<string>();
+        static volatile bool running;
+        static int runId, intervalMs = 1000, timeoutMs = 1000, size = 32;
+        static long count = 1000;
+        static DateTime started = DateTime.MinValue, stopped = DateTime.MinValue;
+
+        public static void Start(List<string> ips, double intervalSec, long total, int timeout, int bytes)
+        {
+            lock (Gate)
+            {
+                running = false; runId++;
+                intervalMs = Math.Max(200, (int)(intervalSec * 1000));
+                timeoutMs = Math.Max(200, Math.Min(10000, timeout));
+                size = Math.Max(0, Math.Min(1472, bytes));
+                count = Math.Max(0, total);
+                stats = new Dictionary<string, PStat>(); order = new List<string>();
+                foreach (string ip in ips) if (!stats.ContainsKey(ip) && order.Count < MaxDevices) { stats[ip] = new PStat { Ip = ip }; order.Add(ip); }
+                started = DateTime.Now; stopped = DateTime.MinValue; running = true;
+            }
+            int my = runId;
+            var t = new Thread(() => Loop(my)) { IsBackground = true, Name = "ping" };
+            t.Start();
+        }
+        public static void Stop() { lock (Gate) { if (running) { running = false; runId++; stopped = DateTime.Now; } } }
+        public static void Reset() { lock (Gate) { running = false; runId++; stats = new Dictionary<string, PStat>(); order = new List<string>(); started = stopped = DateTime.MinValue; } }
+
+        // Limits that keep a large run light: at most MaxDevices targets, MaxInFlight echo requests at the same time,
+        // and at most MaxPerSecond pings per second in total (the interval is stretched if needed).
+        // Statistics are counters per device - memory stays the same whether a run has 10 or unlimited pings.
+        public const int MaxDevices = 1024, MaxInFlight = 64, MaxPerSecond = 400;
+
+        static void Loop(int my)
+        {
+            byte[] buf = new byte[size];
+            for (int i = 0; i < buf.Length; i++) buf[i] = (byte)('a' + i % 23);
+            List<PStat> list;
+            lock (Gate) { list = order.Select(ip => stats[ip]).ToList(); }
+            // one reusable Ping object per device (a device is never pinged twice at the same time)
+            var pingers = list.Select(x => new System.Net.NetworkInformation.Ping()).ToArray();
+            var gate = new SemaphoreSlim(MaxInFlight);
+            var opts = new System.Net.NetworkInformation.PingOptions(128, true);
+            int iv = Math.Max(intervalMs, (int)Math.Ceiling(list.Count * 1000.0 / MaxPerSecond));
+            lock (Gate) { if (my == runId) intervalMs = iv; }
+            long round = 0;
+            try
+            {
+                while (true)
+                {
+                    lock (Gate) { if (!running || my != runId) return; }
+                    if (count > 0 && round >= count) { lock (Gate) { if (my == runId) { running = false; stopped = DateTime.Now; } } return; }
+                    round++;
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    using (var done = new CountdownEvent(list.Count))
+                    {
+                        for (int k = 0; k < list.Count; k++)
+                        {
+                            PStat st = list[k]; var pinger = pingers[k];
+                            gate.Wait();
+                            System.Threading.Tasks.Task<System.Net.NetworkInformation.PingReply> task;
+                            try { task = pinger.SendPingAsync(st.Ip, timeoutMs, buf, opts); }
+                            catch (Exception ex) { Record(my, st, null, ex.GetBaseException().Message); gate.Release(); done.Signal(); continue; }
+                            task.ContinueWith(t => {
+                                try
+                                {
+                                    System.Net.NetworkInformation.PingReply r = null; string err = null;
+                                    try { r = t.Result; } catch (Exception ex) { err = ex.GetBaseException().Message; }
+                                    Record(my, st, r, err);
+                                }
+                                finally { gate.Release(); done.Signal(); }
+                            });
+                        }
+                        done.Wait(timeoutMs + 3000);
+                    }
+                    int wait = iv - (int)sw.ElapsedMilliseconds;
+                    // sleep in small steps so Stop() takes effect quickly
+                    while (wait > 0) { lock (Gate) { if (!running || my != runId) return; } Thread.Sleep(Math.Min(wait, 100)); wait -= 100; }
+                }
+            }
+            finally
+            {
+                // wait for replies still in flight before the Ping objects are disposed
+                for (int i = 0; i < MaxInFlight; i++) gate.Wait(timeoutMs + 3000);
+                foreach (var p in pingers) { try { p.Dispose(); } catch { } }
+            }
+        }
+        static void Record(int my, PStat st, System.Net.NetworkInformation.PingReply r, string err)
+        {
+            DateTime now = DateTime.Now;
+            lock (Gate)
+            {
+                if (my != runId && running) return;
+                st.Sent++; st.LastTime = now;
+                if (r != null && r.Status == System.Net.NetworkInformation.IPStatus.Success)
+                {
+                    st.Ok++; st.LastOk = now; st.LastMs = r.RoundtripTime; st.SumMs += r.RoundtripTime;
+                    if (st.MinMs < 0 || r.RoundtripTime < st.MinMs) st.MinMs = r.RoundtripTime;
+                    if (r.RoundtripTime > st.MaxMs) st.MaxMs = r.RoundtripTime;
+                    if (r.Options != null) st.Ttl = r.Options.Ttl;
+                    st.ConsecFail = 0; st.LastStatus = "Success";
+                }
+                else
+                {
+                    st.Fail++; st.LastFail = now; st.ConsecFail++; st.LastMs = -1;
+                    if (st.ConsecFail > st.MaxConsecFail) st.MaxConsecFail = st.ConsecFail;
+                    st.LastStatus = r != null ? r.Status.ToString() : (err ?? "Error");
+                }
+            }
+        }
+        static object T(DateTime d) { return d == DateTime.MinValue ? null : (object)d.ToString("yyyy-MM-ddTHH:mm:ss.fffzzz", System.Globalization.CultureInfo.InvariantCulture); }
+        public static Dictionary<string, object> Status()
+        {
+            lock (Gate)
+            {
+                var rows = order.Select(ip => {
+                    var s = stats[ip];
+                    return (object)U.D("ip", s.Ip, "sent", s.Sent, "ok", s.Ok, "fail", s.Fail, "lastMs", s.LastMs, "minMs", s.MinMs, "maxMs", s.MaxMs,
+                        "avgMs", s.Ok > 0 ? Math.Round(s.SumMs / s.Ok, 1) : -1.0, "ttl", s.Ttl, "status", s.LastStatus, "consecFail", s.ConsecFail,
+                        "maxConsecFail", s.MaxConsecFail, "lastOk", T(s.LastOk), "lastTime", T(s.LastTime), "lastFail", T(s.LastFail));
+                }).ToList();
+                return U.D("running", running, "intervalMs", intervalMs, "count", count, "timeoutMs", timeoutMs, "size", size,
+                    "started", T(started), "stopped", T(stopped), "now", T(DateTime.Now), "maxDevices", MaxDevices, "maxInFlight", MaxInFlight, "maxPerSecond", MaxPerSecond, "rows", rows);
+            }
+        }
+    }
+
     static class Scheduler
     {
         static readonly object lk = new object();
@@ -1816,6 +1956,18 @@ namespace NetCollect
                         Scheduler.Ack(U.S(b, "id"));
                         HttpServer.SendJson(s, U.D("ok", true));
                         return;
+                    case "/api/ping/start":
+                        {
+                            var ips = U.L2(b, "ips").Where(x => Regex.IsMatch(x, @"^\d{1,3}(\.\d{1,3}){3}$")).Distinct().Take(PingMonitor.MaxDevices).ToList();
+                            double iv = 1; try { iv = Convert.ToDouble(b.ContainsKey("interval") ? b["interval"] : 1, System.Globalization.CultureInfo.InvariantCulture); } catch { }
+                            long total = 1000; try { total = Convert.ToInt64(b.ContainsKey("count") ? b["count"] : 1000); } catch { }
+                            PingMonitor.Start(ips, iv, total, U.I(b, "timeout", 1000), U.I(b, "size", 32));
+                            HttpServer.SendJson(s, PingMonitor.Status());
+                            return;
+                        }
+                    case "/api/ping/stop": PingMonitor.Stop(); HttpServer.SendJson(s, PingMonitor.Status()); return;
+                    case "/api/ping/reset": PingMonitor.Reset(); HttpServer.SendJson(s, PingMonitor.Status()); return;
+                    case "/api/ping/status": HttpServer.SendJson(s, PingMonitor.Status()); return;
                     case "/api/ping":
                         {
                             // ICMP echo from this PC - read-only, nothing is sent to the devices except echo requests

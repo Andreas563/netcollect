@@ -37,7 +37,7 @@ function showFile(name, content, note) {
 const safeName = s => String(s || 'site').replace(/[^\w\- .]+/g, '_').trim().replace(/\s+/g, '-');
 
 /* ---------- shell ---------- */
-const TABS = [['topology', 'Topology'], ['collect', 'Collect'], ['switches', 'Devices'], ['stp', 'Spanning-Tree'], ['ifaces', 'Interfaces'], ['lldp', 'LLDP'], ['insights', 'Insights'], ['export', 'Export']];
+const TABS = [['topology', 'Topology'], ['collect', 'Collect'], ['switches', 'Devices'], ['stp', 'Spanning-Tree'], ['ifaces', 'Interfaces'], ['lldp', 'LLDP'], ...(APP ? [['ping', 'Ping']] : []), ['insights', 'Insights'], ['export', 'Export']];
 function render() { renderSites(); renderNav(); renderMain(); $('#projName').textContent = P.name; }
 function renderSites() {
   $('#sites').innerHTML = P.sites.map(s => `<button class="site-tab ${s.id === P.activeSiteId ? 'on' : ''}" data-site="${s.id}" title="Double-click for site settings">${esc(s.name)} <span class="cnt">${siteSw(s.id).filter(x => !x.stub).length}</span></button>`).join('') +
@@ -58,7 +58,7 @@ function renderMain() {
   if (ui.tab === 'topology') return renderTopology(m);
   m.innerHTML = `<div class="view"><div class="page" id="page"></div></div>`;
   const pg = $('#page');
-  ({ collect: APP ? renderCollectWithImport : renderImport, ifaces: renderIfaces, switches: renderSwitches, stp: renderStp, lldp: renderLldp, insights: renderInsights, export: renderExport })[ui.tab](pg);
+  ({ collect: APP ? renderCollectWithImport : renderImport, ifaces: renderIfaces, switches: renderSwitches, stp: renderStp, lldp: renderLldp, insights: renderInsights, ping: renderPing, export: renderExport })[ui.tab](pg);
 }
 function go(tab, selId) {
   ui.tab = tab; if (selId) ui.sel = { type: 'sw', id: selId };
@@ -68,10 +68,11 @@ function go(tab, selId) {
 
 /* ---------- site management ---------- */
 function siteSettings() {
-  const s = site();
-  modal({ title: 'Site settings', body: `<div class="form"><label>Site name</label><input id="ssName" type="text" value="${esc(s.name)}"><label>Project name</label><input id="ssProj" type="text" value="${esc(P.name)}"><label>Notes</label><textarea id="ssNotes" rows="4" style="font-family:var(--sans)">${esc(s.notes || '')}</textarea></div>`,
+  const s = site(); delete s._restore;
+  setTimeout(() => $$('[data-restore]').forEach(x => x.onclick = e => { e.preventDefault(); (s._restore ||= []).push(+x.dataset.restore); x.textContent = 'will be allowed on Save'; }), 50);
+  modal({ title: 'Site settings', body: `<div class="form"><label>Site name</label><input id="ssName" type="text" value="${esc(s.name)}"><label>Project name</label><input id="ssProj" type="text" value="${esc(P.name)}"><label>Notes</label><textarea id="ssNotes" rows="4" style="font-family:var(--sans)">${esc(s.notes || '')}</textarea>${removedHtml(s)}</div>`,
     buttons: [{ label: 'Delete site', cls: 'danger', onClick: () => { deleteSite(); } }, { label: 'Cancel' },
-      { label: 'Save', cls: 'primary', onClick: bg => { s.name = $('#ssName', bg).value.trim() || s.name; P.name = $('#ssProj', bg).value.trim() || P.name; s.notes = $('#ssNotes', bg).value; save(); render(); } }] });
+      { label: 'Save', cls: 'primary', onClick: bg => { if (s._restore?.length) { s.removed = (s.removed || []).filter((x, i) => !s._restore.includes(i)); delete s._restore; relink(s.id); } s.name = $('#ssName', bg).value.trim() || s.name; P.name = $('#ssProj', bg).value.trim() || P.name; s.notes = $('#ssNotes', bg).value; save(); render(); } }] });
 }
 async function deleteSite() {
   const s = site();
@@ -105,13 +106,7 @@ function addSwitchDialog(at) {
       P.switches.push(sw); ui.sel = { type: 'sw', id: sw.id }; save(); render();
     } }] });
 }
-async function deleteSwitch(id) {
-  const sw = swById(id); if (!sw) return;
-  if (!await confirmBox('Remove switch', `Remove <b>${esc(sw.hostname)}</b> and its ${neighborsOf(id, sw.siteId).length} cable(s)?`, 'Remove', true)) return;
-  P.switches = P.switches.filter(s => s.id !== id); P.links = P.links.filter(l => l.a.sw !== id && l.b.sw !== id);
-  const st = P.sites.find(x => x.id === sw.siteId); if (st?.collectStatus && sw.ip) delete st.collectStatus[sw.ip];
-  if (ui.sel?.id === id) ui.sel = null; save(); render();
-}
+async function deleteSwitch(id) { return deleteDevices([id]); }
 function portOptions(sw) {
   const set = new Set();
   for (const I of Object.values(sw?.data?.stp?.instances || {})) for (const p of Object.values(I.ports)) set.add(p.port);
@@ -148,10 +143,11 @@ function renderTopology(m) {
         <div class="tb-group">
           <button class="btn sm" id="tbAdd" title="Add a device">＋ Device</button>
           <button class="btn sm ${ui.linkMode ? 'on' : ''}" id="tbLink" title="Draw a cable: click two switches">⟋ Cable</button>
+          <button class="btn sm ${ui.selMode ? 'on' : ''}" id="tbSelect" title="Select several devices: drag a box around them. Shift+drag works without this mode; Shift/Ctrl-click adds or removes one device.">⬚ Select</button>
           <button class="btn sm" id="tbLayout" title="Arrange as a tree from the root bridge">Auto-layout</button>
           <button class="btn sm" id="tbFit" title="Zoom to fit">Fit</button>
           <button class="btn sm" id="tbCols" title="Choose what each device box shows">Columns ▾</button>
-          ${APP ? `<button class="btn sm" id="tbCollectAll" title="Collect all switches with an IP in this site">⟳ Collect all</button><button class="btn sm" id="tbPing" title="Ping every device with an IP in this site (ICMP echo). Devices are also pinged every minute while the window is open.">◉ Ping</button>` : ''}
+          ${APP ? `<button class="btn sm" id="tbCollectAll" title="Collect all switches with an IP in this site">⟳ Collect all</button><button class="btn sm" id="tbPing" title="Ping every device with an IP in this site once (ICMP echo). For continuous ping with statistics use the Ping tab.">◉ Ping</button>` : ''}
         </div>
         <div class="tb-group">
           <span class="lbl">Colour</span>
@@ -203,6 +199,7 @@ function bindTopo() {
   $('#tbCols').onclick = e => columnsMenu(e.target);
   if ($('#tbCollectAll')) $('#tbCollectAll').onclick = () => collectAll();
   if ($('#tbPing')) $('#tbPing').onclick = () => pingSite(true);
+  $('#tbSelect').onclick = () => { ui.selMode = !ui.selMode; $('#tbSelect').classList.toggle('on', ui.selMode); $('#svg').style.cursor = ui.selMode ? 'crosshair' : ''; };
   $('#tbColor').onchange = e => { ui.colorBy = e.target.value; drawTopo(); };
   $('#tbPorts').onchange = e => { ui.showPorts = e.target.checked; drawTopo(); };
   $('#tbEnd').onchange = e => { ui.showEnd = e.target.checked; drawTopo(); };
@@ -256,9 +253,15 @@ function onDown(e) {
     return;
   }
   if (h) { const l = P.links.find(x => x.id === h.dataset.handle); drag = { type: 'bend', l, moved: false }; ui.sel = { type: 'link', id: l.id }; }
-  else if (n && !ui.bgEdit) { const sw = swById(n.dataset.node); drag = { type: 'node', sw, ox: w.x - sw.x, oy: w.y - sw.y, moved: false }; }
+  else if (n && !ui.bgEdit && (e.shiftKey || e.ctrlKey || e.metaKey)) { toggleMulti(n.dataset.node); drawTopo(); renderPanel(); return; }
+  else if (n && !ui.bgEdit) {
+    const sw = swById(n.dataset.node);
+    if (ui.multi.has(sw.id) && ui.multi.size > 1) drag = { type: 'group', sw, list: multiList().map(s => ({ s, ox: w.x - s.x, oy: w.y - s.y })), moved: false };
+    else drag = { type: 'node', sw, ox: w.x - sw.x, oy: w.y - sw.y, moved: false };
+  }
   else if (lk && !ui.bgEdit) { ui.sel = { type: 'link', id: lk.dataset.link }; drawTopo(); renderPanel(); return; }
   else if (ui.bgEdit && s.bg) drag = { type: 'bg', sx: e.clientX, sy: e.clientY, bx: s.bg.x, by: s.bg.y, moved: false };
+  else if ((ui.selMode || e.shiftKey) && !ui.bgEdit) drag = { type: 'marq', x0: w.x, y0: w.y, x1: w.x, y1: w.y, add: e.shiftKey || e.ctrlKey, moved: false };
   else drag = { type: 'pan', sx: e.clientX, sy: e.clientY, vx: s.view.x, vy: s.view.y, moved: false };
   $('#svg').setPointerCapture(e.pointerId);
   if (drag.type === 'pan') $('#svg').classList.add('panning');
@@ -266,7 +269,9 @@ function onDown(e) {
 function onMove(e) {
   if (!drag) return;
   const s = site(); const w = toWorld(e);
-  if (drag.type === 'node') { const nx = Math.round(w.x - drag.ox), ny = Math.round(w.y - drag.oy); if (Math.abs(nx - drag.sw.x) + Math.abs(ny - drag.sw.y) > 1) drag.moved = true; drag.sw.x = nx; drag.sw.y = ny; }
+  if (drag.type === 'group') { for (const g of drag.list) { g.s.x = Math.round(w.x - g.ox); g.s.y = Math.round(w.y - g.oy); } drag.moved = true; }
+  else if (drag.type === 'marq') { drag.x1 = w.x; drag.y1 = w.y; drag.moved = true; drawMarquee(drag); return; }
+  else if (drag.type === 'node') { const nx = Math.round(w.x - drag.ox), ny = Math.round(w.y - drag.oy); if (Math.abs(nx - drag.sw.x) + Math.abs(ny - drag.sw.y) > 1) drag.moved = true; drag.sw.x = nx; drag.sw.y = ny; }
   else if (drag.type === 'bend') {
     const l = drag.l, A = swById(l.a.sw), B = swById(l.b.sw);
     l.bend = { dx: Math.round(w.x - (A.x + B.x) / 2), dy: Math.round(w.y - (A.y + B.y) / 2) }; drag.moved = true;
@@ -278,8 +283,15 @@ function onMove(e) {
 function onUp() {
   if (!drag) return;
   const d = drag; drag = null; $('#svg')?.classList.remove('panning');
-  if (d.type === 'node' && !d.moved) { ui.sel = { type: 'sw', id: d.sw.id }; drawTopo(); renderPanel(); return; }
-  if (d.type === 'pan' && !d.moved) { if (ui.sel) { ui.sel = null; drawTopo(); renderPanel(); } return; }
+  if (d.type === 'marq') {
+    drawMarquee(null);
+    const x0 = Math.min(d.x0, d.x1), x1 = Math.max(d.x0, d.x1), y0 = Math.min(d.y0, d.y1), y1 = Math.max(d.y0, d.y1);
+    if (!d.moved || (x1 - x0 < 4 && y1 - y0 < 4)) { if (!d.add) { ui.sel = null; ui.multi.clear(); drawTopo(); renderPanel(); } return; }
+    const hit = siteSw().filter(s => s.x + nodeW(s) / 2 >= x0 && s.x - nodeW(s) / 2 <= x1 && s.y + nodeH(s) / 2 >= y0 && s.y - nodeH(s) / 2 <= y1).map(s => s.id);
+    selectIds(hit, d.add); drawTopo(); renderPanel(); return;
+  }
+  if ((d.type === 'node' || d.type === 'group') && !d.moved) { ui.multi.clear(); ui.sel = { type: 'sw', id: d.sw.id }; drawTopo(); renderPanel(); return; }
+  if (d.type === 'pan' && !d.moved) { if (ui.sel || ui.multi.size) { ui.sel = null; ui.multi.clear(); drawTopo(); renderPanel(); } return; }
   if (d.type === 'bend') renderPanel();
   if (d.moved || d.type === 'pan') save();
 }
@@ -378,8 +390,10 @@ function drawTopo() {
       list.forEach((n, i) => {
         const a = (25 + 130 * (i + 0.5) / list.length) * Math.PI / 180;
         const x = S.x + Math.cos(a) * (130 + (i % 2) * 34), y = S.y + Math.sin(a) * (95 + (i % 2) * 30);
-        const nm = n.sysName || n.chassis || n.portId || '?';
-        EP += `<line x1="${S.x}" y1="${S.y}" x2="${x}" y2="${y}" stroke="#36475a" stroke-width="1"/><circle cx="${x}" cy="${y}" r="5" fill="#4c9be8" stroke="#0e1318"/><text x="${x}" y="${y + 15}" text-anchor="middle" font-size="9.5" fill="#8a9aab">${esc(nm)}</text><title>${esc(S.hostname)} ${esc(n.local)} → ${esc(nm)} ${esc(n.portId || '')}${n.mgmt ? ' ' + esc(n.mgmt) : ''}</title>`;
+        const mv = macVendor(n.chassisMac || n.chassis || n.portId);
+        const nm = n.sysName || (mv && !mv.random ? mv.name : '') || n.chassis || n.portId || '?';
+        const ic = mv && OUI_ICON[mv.type] ? OUI_ICON[mv.type] + ' ' : '';
+        EP += `<g><line x1="${S.x}" y1="${S.y}" x2="${x}" y2="${y}" stroke="#36475a" stroke-width="1"/><circle cx="${x}" cy="${y}" r="5" fill="#4c9be8" stroke="#0e1318"/><text x="${x}" y="${y + 15}" text-anchor="middle" font-size="9.5" fill="#8a9aab">${esc(ic + nm)}</text><title>${esc(S.hostname)} ${esc(n.local)} → ${esc(nm)} ${esc(n.portId || '')}${n.mgmt ? ' ' + esc(n.mgmt) : ''}${mv ? '\n' + esc(mv.name + ' – ' + mv.typeLabel) : ''}</title></g>`;
       });
     }
   }
@@ -387,7 +401,7 @@ function drawTopo() {
   let N = '';
   for (const S of sws) {
     const I = inst(S, id); const isRoot = R.sw?.id === S.id;
-    const isSel = (sel?.type === 'sw' && sel.id === S.id) || ui.linkFrom === S.id;
+    const isSel = (sel?.type === 'sw' && sel.id === S.id) || ui.linkFrom === S.id || ui.multi.has(S.id);
     const kind = S.kind || 'switch';
     const W = nodeW(S);
     let fill = '#1b242e';
@@ -523,6 +537,7 @@ function renderPanel() {
   if (!sel) { el.classList.add('closed'); el.innerHTML = ''; return; }
   el.classList.remove('closed');
   if (setting('panelW', 0)) el.style.width = setting('panelW', 0) + 'px';
+  if (sel.type === 'multi') { renderMultiPanel(el); if ($('.presize', el)) bindPanelChrome(el); return; }
   if (sel.type === 'sw') return panelSwitch(el, swById(sel.id));
   if (sel.type === 'link') return panelLink(el, P.links.find(l => l.id === sel.id));
 }
@@ -593,7 +608,9 @@ function panelSwitch(el, sw) {
       <div>Notes</div><div><input type="text" data-f="notes" value="${esc(sw.notes || '')}"></div>
       ${APP && sw.ip ? `<div>Login</div><div>${loginLabel(sw)}</div>` : ''}
       ${d?.version ? `<div>Software</div><div>${esc(d.version)}</div>` : ''}
-      ${d?.serial ? `<div>Serial</div><div class="mono">${esc(d.serial)}</div>` : ''}
+      ${devSerial(sw) ? `<div>Serial</div><div class="mono">${esc(devSerial(sw))}</div>` : ''}
+      ${devMac(sw) ? `<div>MAC</div><div><span class="mono">${esc(devMac(sw))}</span><br>${macVendorHtml(devMac(sw))}</div>` : ''}
+      <div>Device ID</div><div class="mono dim" style="font-size:11px" title="Unique ID (UUID) of this device in NETCOLLECT. Collected output is matched to it by serial number, MAC and IP.">${esc(sw.uuid || '')}</div>
       ${d?.location ? `<div>SNMP location</div><div>${esc(d.location)}</div>` : ''}
       ${d?.uptime ? `<div>Uptime</div><div>${esc(d.uptime)}</div>` : ''}
       ${sw.importedAt ? `<div>Collected</div><div>${esc(new Date(sw.importedAt).toLocaleString())}</div>` : ''}
@@ -627,7 +644,7 @@ function panelSwitch(el, sw) {
       ${d.l3.ifs.length ? `<div class="twrap"><table class="ptbl"><tr><th>Interface</th><th>IP address</th><th>Name</th></tr>${d.l3.ifs.map(x => `<tr><td class="mono">${esc(x.name)}</td><td class="mono">${esc(x.ip)}</td><td class="wrap">${esc(x.vname || '')}</td></tr>`).join('')}</table></div>` : ''}
       ${d.l3.routes.length ? `<p class="muted" style="margin:8px 0 4px;font-size:12px">Routes other than the default route (${d.l3.routes.length})</p><div class="twrap"><table class="ptbl"><tr><th>Prefix</th><th>Next hop / interface</th><th>Type</th></tr>${d.l3.routes.map(r => `<tr><td class="mono">${esc(r.prefix)}</td><td class="mono">${esc(r.via || r.iface || '')}</td><td>${esc(r.proto)}</td></tr>`).join('')}</table></div>` : '<p class="muted" style="font-size:12px;margin:6px 0 0">No routes besides the default route.</p>'}`, !!d.l3.isL3) : '';
   S.lldp = d?.lldp?.length ? secHtml('lldp', 'lldp', 'LLDP neighbours', `<span class="badge">${d.lldp.length}</span>`, `<div class="twrap"><table class="ptbl"><tr><th>Local port</th><th>Neighbour</th><th>Neighbour port</th><th>Mgmt IP</th></tr>
-      ${d.lldp.map(n => { const t = findSwitchFor(sw.siteId, n, sw.id); return `<tr><td class="mono">${esc(n.local)}</td><td class="wrap">${clip((t ? `<a href="#" data-goto="${t.id}" title="Show in the drawing">${esc(n.sysName || n.chassis)}</a>` : esc(n.sysName || n.chassis)) + (n.platform ? `<div class="muted">${esc(n.platform)}</div>` : ''), 3)}</td><td class="mono">${esc(n.portId || '')}</td><td class="mono">${esc(n.mgmt || '')}</td></tr>`; }).join('')}</table></div>`, true) : '';
+      ${d.lldp.map(n => { const t = findSwitchFor(sw.siteId, n, sw.id); return `<tr><td class="mono">${esc(n.local)}</td><td class="wrap">${clip((t ? `<a href="#" data-goto="${t.id}" title="Show in the drawing">${esc(n.sysName || n.chassis)}</a>` : esc(n.sysName || n.chassis)) + (n.platform ? `<div class="muted">${esc(n.platform)}</div>` : '') + ((n.chassisMac || normMac(n.chassis)) ? `<div class="muted" style="font-size:11px">${macVendorHtml(n.chassisMac || n.chassis, false)}</div>` : ''), 3)}</td><td class="mono">${esc(n.portId || '')}</td><td class="mono">${esc(n.mgmt || '')}</td></tr>`; }).join('')}</table></div>`, true) : '';
   el.innerHTML = `<div class="presize" title="Drag to resize"></div><div class="panel-inner">
     <div class="ptop">
       <div class="pactions">${deviceActions(sw).map((a, i) => `<button class="btn sm ${a.cls || ''}" data-act="${i}" title="${esc(a.title || '')}">${esc(a.label)}</button>`).join('')}</div>
@@ -784,12 +801,10 @@ function columnsMenu(btn) {
   const r = btn.getBoundingClientRect();
   const m = document.createElement('div'); m.className = 'ctx'; m.id = 'ctxMenu';
   m.innerHTML = `<div class="ctx-t">Show in each device box</div>` + NODE_COLS.map(([k, l]) => `<label class="ctx-i" style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-col="${k}" ${col(k) ? 'checked' : ''}>${esc(l)}</label>`).join('') +
-    (APP ? `<div class="ctx-t" style="margin-top:6px">Status</div><label class="ctx-i" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="autoPingChk" ${setting('autoPing', true) ? 'checked' : ''}>Ping devices every minute</label>` : '') +
     `<div style="display:flex;gap:6px;padding:6px 6px 2px"><button class="btn sm" data-preset="min">Minimal</button><button class="btn sm" data-preset="std">Standard</button><button class="btn sm" data-preset="all">Everything</button></div>`;
   document.body.appendChild(m);
   m.style.left = r.left + 'px'; m.style.top = (r.bottom + 6) + 'px';
   const apply = () => { save(); drawTopo(); };
-  if ($('#autoPingChk', m)) $('#autoPingChk', m).onchange = e => { P.settings ||= {}; P.settings.autoPing = e.target.checked; save(); if (e.target.checked) pingSite(false); };
   $$('[data-col]', m).forEach(c => c.onchange = () => { P.settings ||= {}; (P.settings.nodeCols ||= {})[c.dataset.col] = c.checked; apply(); });
   $$('[data-preset]', m).forEach(b => b.onclick = () => {
     const pr = b.dataset.preset; P.settings ||= {};
@@ -844,4 +859,12 @@ function pingRow(sw) {
   if (!APP || !sw.ip) return '';
   const p = PING[sw.ip];
   return `<div>Ping</div><div>${!p ? '<span class="dim">not pinged yet</span>' : p.ms >= 0 ? `<span class="flag ok">${p.ms} ms</span>` : '<span class="flag crit">⚑ no reply</span>'} ${p ? `<span class="muted">${new Date(p.t).toLocaleTimeString()}</span>` : ''} <a href="#" onclick="pingSite(true);return false">ping now</a></div>`;
+}
+
+function drawMarquee(d) {
+  let r = $('#marq');
+  if (!d) { r?.remove(); return; }
+  if (!r) { r = document.createElementNS('http://www.w3.org/2000/svg', 'rect'); r.id = 'marq'; r.setAttribute('fill', 'rgba(63,182,168,.10)'); r.setAttribute('stroke', '#3fb6a8'); r.setAttribute('stroke-dasharray', '5 4'); r.setAttribute('vector-effect', 'non-scaling-stroke'); $('#vp').appendChild(r); }
+  r.setAttribute('x', Math.min(d.x0, d.x1)); r.setAttribute('y', Math.min(d.y0, d.y1));
+  r.setAttribute('width', Math.abs(d.x1 - d.x0)); r.setAttribute('height', Math.abs(d.y1 - d.y0));
 }

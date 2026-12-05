@@ -9,3 +9,4 @@ known_hosts
 /collected/
 /scans/
 /backups/
+/web/oui-data.js
