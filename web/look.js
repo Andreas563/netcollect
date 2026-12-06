@@ -82,7 +82,6 @@ function renderSettings(pg) {
       </div></div>
     <div class="grid2" style="margin-top:14px">
       <div class="card"><h3 style="margin-top:0">Mouse &amp; SSH</h3><div class="form">
-        <label>Double-click on a device</label>${sel('stDbl', [['ssh', 'Open an SSH session'], ['panel', 'Open the side panel'], ['none', 'Do nothing']], setting('dblClick', 'ssh'))}
         ${APP ? `<label>SSH client</label>${sel('stSsh', [['auto', 'SecureCRT if installed, else Windows OpenSSH'], ['securecrt', 'SecureCRT'], ['openssh', 'Windows OpenSSH console']], st.sshClient)}` : ''}
         <label>Snap devices to grid</label>${sel('stSnap', [[0, 'Off'], [10, '10 px'], [20, '20 px'], [40, '40 px']], setting('snap', 0))}
       </div></div>
@@ -114,7 +113,6 @@ function renderSettings(pg) {
   $$('[data-theme]', pg).forEach(b => b.onclick = () => { S('theme', b.dataset.theme); applyTheme(); renderSettings(pg); toast(`Theme: ${THEMES[b.dataset.theme].name}`); });
   $('#stMascots').onchange = e => { S('mascots', e.target.checked); applyTheme(); };
   $('#stAnim').onchange = e => { S('animations', e.target.checked); startFlyer(); };
-  $('#stDbl').onchange = e => S('dblClick', e.target.value);
   $('#stSnap').onchange = e => S('snap', +e.target.value);
   $('#stColor').onchange = e => { S('colorBy', e.target.value); ui.colorBy = e.target.value; };
   $('#stApMode').onchange = e => S('apMode', e.target.value);
@@ -288,8 +286,8 @@ function rearrange() {
   const sws = siteSw(); const before = sws.map(d => [d.id, d.x, d.y]);
   const pos = computeLayout(mode, sws);
   for (const d of sws) if (pos[d.id]) { d.x = pos[d.id].x; d.y = pos[d.id].y; }
-  // stack pairs side by side, then nothing may overlap: devices, their text and badges
-  keepPairsTogether(sws); resolveOverlaps(sws.filter(d => !schemHidden(d)));
+  // stack pairs side by side, your groups together, then nothing may overlap: devices, their text and badges
+  keepPairsTogether(sws); keepGroupsTogether(sws, Object.fromEntries(before.map(([i, x, y]) => [i, [x, y]]))); resolveOverlaps(sws.filter(d => !schemHidden(d)));
   for (const l of P.links) if (l.siteId === s.id) l.bend = null;
   save(); drawTopo(); fit(); updateLayoutBar();
   toast(`Re-arranged (${LAYOUTS.find(x => x[0] === mode)[1]}).`, { action: 'Undo', onAction: () => { for (const [id, x, y] of before) { const d = swById(id); if (d) { d.x = x; d.y = y; } } save(); drawTopo(); } });
@@ -366,12 +364,10 @@ function tileIcon(kind, color, l3) {
   else if (kind === 'firewall') { body = `<rect x="2" y="1" width="${W - 4}" height="${H - 2}" rx="4" fill="${fill}" stroke="${shade(base, -0.4)}"/>`; inner = `<path d="M2 ${H / 3}H${W - 2}M2 ${2 * H / 3}H${W - 2}M${W / 3} 1V${H / 3}M${2 * W / 3} 1V${H / 3}M${W / 6} ${H / 3}V${2 * H / 3}M${W / 2} ${H / 3}V${2 * H / 3}M${5 * W / 6} ${H / 3}V${2 * H / 3}M${W / 3} ${2 * H / 3}V${H - 1}M${2 * W / 3} ${2 * H / 3}V${H - 1}" stroke="${w}" stroke-opacity=".75" stroke-width="1.6"/>`; }
   else if (kind === 'ap') { body = `<rect x="6" y="1" width="${W - 12}" height="${H - 2}" rx="${H / 2}" fill="${fill}" stroke="${shade(base, -0.4)}"/>`; inner = `<circle cx="${W / 2}" cy="${H - 11}" r="2.6" fill="${w}"/><path d="M${W / 2 - 6} ${H - 16}a8 8 0 0 1 12 0M${W / 2 - 11} ${H - 21}a15 15 0 0 1 22 0" stroke="${w}" stroke-width="2.2" fill="none" stroke-linecap="round"/>`; }
   else {
-    // switch: front view of a 1U switch - two rows of ports, status LEDs and an uplink block (same for every vendor)
-    body = `<rect x="1" y="5" width="${W - 2}" height="${H - 10}" rx="4" fill="${fill}" stroke="#1c3550"/><path d="M4 8H${W - 4}" stroke="#ffffff" stroke-opacity=".25" stroke-width="1.2"/>`;
-    let ports = '';
-    for (let r = 0; r < 2; r++) for (let c = 0; c < 6; c++) ports += `<rect x="${12 + c * 5.6}" y="${12 + r * 7}" width="4.2" height="4.6" rx=".8" fill="#0d1a27" stroke="#ffffff" stroke-opacity=".55" stroke-width=".6"/>`;
-    ports += `<rect x="${W - 13}" y="12" width="8" height="11.6" rx="1.2" fill="#0d1a27" stroke="#9fd0ff" stroke-width=".8"/>`;
-    inner = `<circle cx="6.5" cy="14" r="1.6" fill="#3fcf8e"/><circle cx="6.5" cy="20" r="1.6" fill="#3fcf8e" opacity=".7"/>${ports}${l3 ? `<text x="${W / 2}" y="${H - 1.5}" text-anchor="middle" font-size="7" font-weight="800" fill="#9fd0ff">L3</text>` : ''}`;
+    // switch: the classic network-diagram symbol - arrows in both directions (four directions = Layer 3), one colour for every vendor
+    body = `<rect x="1" y="1" width="${W - 2}" height="${H - 2}" rx="5" fill="${fill}" stroke="#1c3550"/><path d="M4 4H${W - 4}" stroke="${w}" stroke-opacity=".25" stroke-width="1.5"/>`;
+    inner = l3 ? arrow(W / 2 - 3, H / 2 - 3, W / 2 - 14, H / 2 - 12) + arrow(W / 2 + 3, H / 2 + 3, W / 2 + 14, H / 2 + 12) + arrow(W / 2 + 14, H / 2 - 12, W / 2 + 3, H / 2 - 3) + arrow(W / 2 - 14, H / 2 + 12, W / 2 - 3, H / 2 + 3)
+      : arrow(11, 13, W - 11, 13) + arrow(W - 11, H - 12, 11, H - 12);
   }
   return { defs: g, svg: body + inner };
 }
@@ -440,7 +436,7 @@ function nodeSvg(S, o) {
     ${bad.length ? `<g transform="translate(-8,${LABEL_Y - 9})"><rect width="${String(bad.length).length * 7 + 26}" height="17" rx="8.5" fill="${bad.some(q => q.sev === 'crit') ? '#e5574f' : '#c98a2b'}"/><text x="${(String(bad.length).length * 7 + 26) / 2}" y="12.5" text-anchor="middle" font-size="10" font-weight="800" fill="#0e1318">⚠ ${bad.length}</text><title>${bad.length} interface(s) need attention</title></g>` : ''}
     ${badgeOn('bPing') && S.ip && PING[S.ip] ? `<circle cx="${W - 10}" cy="${H - 10}" r="4.5" fill="${PING[S.ip].ms >= 0 ? '#3fcf8e' : '#e5574f'}" stroke="${th.canvas}" stroke-width="1.5"><title>${PING[S.ip].ms >= 0 ? 'Ping ' + PING[S.ip].ms + ' ms' : 'No ping reply'} (${new Date(PING[S.ip].t).toLocaleTimeString()})</title></circle>` : ''}
     ${dr?.bad ? `<g transform="translate(-8,${H - 9})"><rect width="58" height="17" rx="8.5" fill="#e5574f"/><text x="29" y="12.5" text-anchor="middle" font-size="10" font-weight="800" fill="#0e1318">⏱ CLOCK</text><title>Clock is ${fmtSec(dr.sec).trim()} off</title></g>` : ''}
-    <title>${esc(S.hostname)}${S.ip ? '\n' + esc(S.ip) : ''}${st ? `\nStack (${st.tech}): ${st.count} members` : ''}${mc ? `\nStack (${mc.type}${mc.role ? ' ' + mc.role : ''})${mcPeer(S) ? ' with ' + mcPeer(S).hostname : ''}` : ''}${I ? `\nRoot port: ${I.rootPort || (isRoot ? '(root)' : '–')}\nTC: ${fmtN(I.tcCount)}` : ''}${S.ip && setting('dblClick', 'ssh') === 'ssh' ? '\nDouble-click to open an SSH session' : ''}</title>
+    <title>${esc(S.hostname)}${S.ip ? '\n' + esc(S.ip) : ''}${st ? `\nStack (${st.tech}): ${st.count} members` : ''}${mc ? `\nStack (${mc.type}${mc.role ? ' ' + mc.role : ''})${mcPeer(S) ? ' with ' + mcPeer(S).hostname : ''}` : ''}${I ? `\nRoot port: ${I.rootPort || (isRoot ? '(root)' : '–')}\nTC: ${fmtN(I.tcCount)}` : ''}</title>
   </g>`;
 }
 const stackHead = S => S.data?.stack || S.data?.mclag ? 15 : 0;
@@ -582,6 +578,7 @@ function resolveOverlaps(list, pad = schemOn() ? 6 : 26) {
   const groups = [], used = new Set();
   for (const S of list) {
     if (used.has(S.id)) continue; used.add(S.id);
+    if (S.group) { const m = list.filter(x => x.group === S.group); m.forEach(x => used.add(x.id)); groups.push(m); continue; }
     const pe = S.data?.mclag ? mcPeer(S) : null;
     if (pe && list.includes(pe) && !used.has(pe.id)) { used.add(pe.id); groups.push([S, pe]); } else groups.push([S]);
   }
@@ -591,7 +588,7 @@ function resolveOverlaps(list, pad = schemOn() ? 6 : 26) {
     const y0 = Math.min(...m.map(s => s.y - ext(s).h / 2)), y1 = Math.max(...m.map(s => s.y + ext(s).h / 2));
     return { m, x: (x0 + x1) / 2, y: (y0 + y1) / 2, w: x1 - x0 + pad, h: y1 - y0 + pad, dx: 0, dy: 0 };
   });
-  for (let it = 0; it < 400; it++) {
+  for (let it = 0; it < 3000; it++) {
     let moved = false;
     B.sort((a, b) => a.x - b.x);
     for (let i = 0; i < B.length; i++) for (let j = i + 1; j < B.length; j++) {
@@ -638,7 +635,8 @@ function regionColors() {
   const keys = [...new Set(siteSw().filter(s => !schemHidden(s)).map(regionKey))].sort((a, b) => (a === 'not collected') - (b === 'not collected') || a.localeCompare(b));
   return Object.fromEntries(keys.map((k, i) => [k, k === 'not collected' ? '#5f6f80' : REGION_COLORS[i % REGION_COLORS.length]]));
 }
-const schemW = S => Math.max(132, Math.round(Math.max(S.hostname.length * 6.9, schemSub(S).length * 5.4) + 26));
+const schemExtra = S => (S.data?.stack ? ` STACK ×${S.data.stack.count}` : S.data?.mclag ? ` STACK · ${S.data.mclag.type}` : '') + (isRootSw(S) ? ' ROOT' : '');
+const schemW = S => Math.max(132, Math.round(Math.max(S.hostname.length * 6.9 + schemExtra(S).length * 5.6, schemSub(S).length * 5.4) + 30));
 const SCHEM_H = 30;
 function schemSub(S) { return S.data?.location || (S.role && S.role !== 'other' ? S.role : '') || S.ip || (S.kind && S.kind !== 'switch' ? S.kind : ''); }
 /** parent of every device in the active STP tree: the neighbour on its root port, otherwise the first hop towards the root */
@@ -734,6 +732,15 @@ function drawSchematic() {
     }
     // second uplink into an MC-LAG pair (one LAG to both members): draw it like the first one
     const pairUp = !blk && ((parent[A.id] && mcPeer(swById(parent[A.id]))?.id === B.id) || (parent[B.id] && mcPeer(swById(parent[B.id]))?.id === A.id));
+    // any other working cable between a switch and one further right (e.g. the uplink to the second core) is drawn like the tree lines
+    const ltr = !blk && !pairUp && (box(A).r < box(B).l || box(B).r < box(A).l);
+    if (ltr) {
+      const Lf = box(A).r < box(B).l ? A : B, Rt = Lf === A ? B : A, a2 = box(Lf), b2 = box(Rt);
+      const xm = b2.l - 16 > a2.r ? b2.l - 16 : (a2.r + b2.l) / 2; const d2 = `M${a2.r} ${Lf.y}H${xm}V${Rt.y}H${b2.l}`;
+      const col2 = Rt.data ? RC[regionKey(Rt)] : '#6b7785';
+      L += `<g class="lkg ${isSel ? 'sel' : ''}" data-link="${l.id}"><path d="${d2}" stroke="transparent" stroke-width="10" fill="none"/><path d="${d2}" stroke="${isSel ? '#ffffff' : col2}" stroke-opacity=".8" stroke-width="1.6" fill="none"/><title>${esc(A.hostname)} ${esc(l.a.port || '')} ↔ ${esc(B.hostname)} ${esc(l.b.port || '')}</title></g>`;
+      continue;
+    }
     if (pairUp) {
       const C = parent[A.id] && mcPeer(swById(parent[A.id]))?.id === B.id ? A : B, Pp = C === A ? B : A;
       const a2 = box(Pp), b2 = box(C); if (b2.l > a2.r) {
@@ -851,3 +858,40 @@ function fixDialog(x) {
   }), 30);
 }
 const fixBtn = (x, i) => suggestedFix(x).length ? `<button class="btn sm fixbtn" data-fix="${i}">🛠 Suggested fix</button>` : '';
+
+
+/* ---------- manual groups: devices that move together ---------- */
+const groupMembers = S => S.group ? siteSw(S.siteId).filter(x => x.group === S.group) : [S];
+const groupName = S => (site().groups || {})[S.group]?.name || 'group';
+function groupDialog(list) {
+  const st = site(); st.groups ||= {};
+  modal({ title: `Group ${list.length} devices`, body: `<p class="muted" style="margin-top:0">Grouped devices move together when you drag one of them, and stay together when you re-arrange. Right-click a device to ungroup.</p>
+    <div class="form"><label>Name</label><input type="text" id="grpN" value="Group ${Object.keys(st.groups).length + 1}" maxlength="40"></div>`,
+    buttons: [{ label: 'Cancel' }, { label: 'Group', cls: 'primary', onClick: bg => {
+      const id = uid(); st.groups[id] = { name: $('#grpN', bg).value.trim() || 'Group' };
+      for (const d of list) d.group = id;
+      save(); drawTopo(); toast(`${list.length} devices grouped.`);
+    } }] });
+}
+function ungroup(S) { const g = S.group; for (const d of siteSw(S.siteId)) if (d.group === g) delete d.group; delete (site().groups || {})[g]; save(); drawTopo(); toast('Group removed.'); }
+function groupOutlines(sws) {
+  const gs = {}; for (const S of sws) if (S.group) (gs[S.group] ||= []).push(S);
+  let out = '';
+  for (const [g, m] of Object.entries(gs)) {
+    if (m.length < 2) continue;
+    const x0 = Math.min(...m.map(s => s.x - nodeW(s) / 2)) - 14, x1 = Math.max(...m.map(s => s.x + nodeW(s) / 2)) + 14;
+    const y0 = Math.min(...m.map(s => s.y - nodeH(s) / 2)) - 22, y1 = Math.max(...m.map(s => s.y + nodeH(s) / 2)) + 12;
+    const nm = (site().groups || {})[g]?.name || 'Group';
+    out += `<g pointer-events="none"><rect x="${x0}" y="${y0}" width="${x1 - x0}" height="${y1 - y0}" rx="12" fill="#c9d1da" fill-opacity=".04" stroke="#c9d1da" stroke-opacity=".55" stroke-width="1.4" stroke-dasharray="2 5" stroke-linecap="round"/><text x="${x0 + 10}" y="${y0 + 13}" font-size="10.5" font-weight="700" fill="#c9d1da" opacity=".85">${esc(nm)}</text></g>`;
+  }
+  return out;
+}
+/** after re-arranging, members of a manual group keep their positions relative to each other */
+function keepGroupsTogether(list, before) {
+  const gs = {}; for (const S of list) if (S.group) (gs[S.group] ||= []).push(S);
+  for (const m of Object.values(gs)) {
+    if (m.length < 2) continue;
+    const anchor = m[0], b0 = before[anchor.id]; if (!b0) continue;
+    for (const S of m.slice(1)) { const b = before[S.id]; if (b) { S.x = anchor.x + (b[0] - b0[0]); S.y = anchor.y + (b[1] - b0[1]); } }
+  }
+}

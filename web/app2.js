@@ -57,9 +57,11 @@ function renderMain() {
   const m = $('#main');
   if (ui.tab === 'import') { ui.tab = 'collect'; ui.impOpen = true; }
   if (!TABS.some(t => t[0] === ui.tab) && !(APP && ui.tab === 'creds') && ui.tab !== 'settings') ui.tab = 'topology';
-  if (ui.tab === 'topology') return renderTopology(m);
+  if (ui.tab === 'topology') { ui._viewTab = 'topology'; return renderTopology(m); }
+  const oldView = $('.view', m), keepY = oldView && ui._viewTab === ui.tab ? oldView.scrollTop : 0; ui._viewTab = ui.tab;
   m.innerHTML = `<div class="view"><div class="page" id="page"></div></div>`;
   const pg = $('#page');
+  if (keepY) { const v = $('.view', m); const back = () => { if (v.isConnected) v.scrollTop = keepY; }; requestAnimationFrame(back); setTimeout(back, 120); setTimeout(back, 400); }
   ({ settings: renderSettings, creds: renderCreds, collect: APP ? renderCollectWithImport : renderImport, ifaces: renderIfaces, switches: renderSwitches, stp: renderStp, lldp: renderLldp, insights: renderInsights, ping: renderPing, export: renderExport })[ui.tab](pg);
 }
 function go(tab, selId) {
@@ -235,7 +237,9 @@ function bindTopo() {
       const sw = swById(n.dataset.node);
       const many = ui.multi.has(sw.id) && ui.multi.size > 1;
       if (!many) { ui.multi.clear(); ui.sel = { type: 'sw', id: sw.id }; drawTopo(); renderPanel(); }
-      const tagItems = [{ key: 'tag', label: many ? `Add tag to ${ui.multi.size} devices…` : 'Add tag…', fn: () => tagDialog(sw) },
+      const grpItems = many ? [{ key: 'grp', label: `Group these ${ui.multi.size} devices…`, fn: () => groupDialog(multiList()) }] : [];
+      if (sw.group) grpItems.push({ key: 'ungrp', label: `Ungroup “${groupName(sw)}”`, fn: () => ungroup(sw) });
+      const tagItems = [...grpItems, { key: 'tag', label: many ? `Add tag to ${ui.multi.size} devices…` : 'Add tag…', fn: () => tagDialog(sw) },
         ...(sw.tags || []).map(t => ({ key: 'rt' + t.t, label: `Remove tag “${t.t}”`, fn: () => removeTag(sw, t.t) }))];
       showCtx(e.clientX, e.clientY, [...tagItems, ...(many ? [{ key: 'bedit', label: 'Edit selected…', fn: () => bulkEditDialog(multiList()) }, { key: 'bdel', label: `Remove ${ui.multi.size} devices…`, cls: 'danger', fn: () => deleteDevices(multiList().map(x => x.id)) }] : deviceActions(sw))], many ? `${ui.multi.size} devices` : sw.hostname);
     }
@@ -277,6 +281,7 @@ function onDown(e) {
   else if (n && !ui.bgEdit) {
     const sw = swById(n.dataset.node);
     if (ui.multi.has(sw.id) && ui.multi.size > 1) drag = { type: 'group', sw, list: multiList().map(s => ({ s, ox: w.x - s.x, oy: w.y - s.y })), moved: false };
+    else if (sw.group && groupMembers(sw).length > 1) drag = { type: 'group', sw, list: groupMembers(sw).map(s => ({ s, ox: w.x - s.x, oy: w.y - s.y })), moved: false };
     else drag = { type: 'node', sw, ox: w.x - sw.x, oy: w.y - sw.y, moved: false };
   }
   else if (lk && !ui.bgEdit) { ui.sel = { type: 'link', id: lk.dataset.link }; drawTopo(); renderPanel(); return; }
@@ -444,7 +449,7 @@ function drawTopo() {
     const stroke = isSel ? '#3fb6a8' : isRoot ? '#e3a83f' : S.rogue ? '#e5574f' : kind === 'firewall' ? '#c2566b' : kind === 'router' ? '#a07be0' : kind === 'ap' ? '#4c9be8' : S.stub ? '#5f6f80' : th.nodeStroke;
     N += nodeSvg(S, { I, isRoot, isSel, fill, stroke, th, instId: id });
   }
-  $('#glinks').innerHTML = pairOutlines(sws) + L; $('#gend').innerHTML = EP + E; $('#gnodes').innerHTML = N;
+  $('#glinks').innerHTML = groupOutlines(sws) + pairOutlines(sws) + L; $('#gend').innerHTML = EP + E; $('#gnodes').innerHTML = N;
   // legend
   const lg = $('#legend');
   if (lg) lg.innerHTML = `<span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="#3fb6a8" stroke-width="2.5"/></svg>Forwarding</span>
@@ -846,7 +851,7 @@ const IF_COLS = [
 function columnsMenu(btn) {
   hideCtx();
   const r = btn.getBoundingClientRect();
-  const m = document.createElement('div'); m.className = 'ctx'; m.id = 'ctxMenu';
+  const m = document.createElement('div'); m.className = 'ctx ctx-scroll'; m.id = 'ctxMenu';
   m.innerHTML = `<div class="ctx-t">Show in each device box</div>` + NODE_COLS.map(([k, l]) => `<label class="ctx-i" style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-col="${k}" ${col(k) ? 'checked' : ''}>${esc(l)}</label>`).join('') +
     `<div class="ctx-t" style="margin-top:6px">Badges &amp; labels</div>` + BADGES.map(([k, l]) => `<label class="ctx-i" style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-badge="${k}" ${badgeOn(k) ? 'checked' : ''}>${esc(l)}</label>`).join('') +
     `<div class="ctx-t" style="margin-top:6px">Access points ${setting('apMode', 'icon') === 'icon' ? '<span class="muted">(icon only when none ticked)</span>' : ''}</div>` + AP_COLS.map(([k, l]) => `<label class="ctx-i" style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-apcol="${k}" ${setting('nodeCols', {})[k] ? 'checked' : ''}>${esc(l)}</label>`).join('') +

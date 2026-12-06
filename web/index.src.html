@@ -207,6 +207,7 @@ pre.cli{background:#0b1016;border:1px solid var(--border);border-radius:6px;padd
 .clip.fits{cursor:default}
 table.t .clip:not(.open):not(.fits)::after{background:linear-gradient(90deg,transparent,var(--bg) 40%)}
 /* context menu */
+.ctx-scroll{max-height:calc(100vh - 150px);overflow-y:auto;overscroll-behavior:contain}
 .ctx{position:fixed;z-index:80;background:var(--panel2);border:1px solid var(--border2);border-radius:9px;padding:5px;min-width:190px;box-shadow:0 12px 32px rgba(0,0,0,.5)}
 .ctx-t{font-size:11px;color:var(--muted);padding:4px 9px 6px;border-bottom:1px solid var(--border);margin-bottom:4px;max-width:320px;word-break:break-all}
 .ctx-i{display:block;width:100%;text-align:left;background:none;border:none;padding:6px 10px;border-radius:6px;cursor:pointer;color:var(--text)}
