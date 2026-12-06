@@ -52,13 +52,14 @@ function renderNav() {
     `<button class="btn ghost sm" id="siteSettings">Site settings</button>`;
 }
 function renderMain() {
+  $('#btnCreds')?.classList.toggle('on', ui.tab === 'creds');
   const m = $('#main');
   if (ui.tab === 'import') { ui.tab = 'collect'; ui.impOpen = true; }
-  if (!TABS.some(t => t[0] === ui.tab)) ui.tab = 'topology';
+  if (!TABS.some(t => t[0] === ui.tab) && !(APP && ui.tab === 'creds')) ui.tab = 'topology';
   if (ui.tab === 'topology') return renderTopology(m);
   m.innerHTML = `<div class="view"><div class="page" id="page"></div></div>`;
   const pg = $('#page');
-  ({ collect: APP ? renderCollectWithImport : renderImport, ifaces: renderIfaces, switches: renderSwitches, stp: renderStp, lldp: renderLldp, insights: renderInsights, ping: renderPing, export: renderExport })[ui.tab](pg);
+  ({ creds: renderCreds, collect: APP ? renderCollect : renderImport, ifaces: renderIfaces, switches: renderSwitches, stp: renderStp, lldp: renderLldp, insights: renderInsights, ping: renderPing, export: renderExport })[ui.tab](pg);
 }
 function go(tab, selId) {
   ui.tab = tab; if (selId) ui.sel = { type: 'sw', id: selId };

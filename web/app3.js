@@ -395,8 +395,6 @@ document.addEventListener('keydown', e => {
   }
   if (e.key === 'f' && ui.tab === 'topology') fit();
 });
-$('#btnSaveFile').onclick = saveProjectFile;
-$('#btnOpenFile').onclick = () => $('#fileProject').click();
 $('#fileProject').onchange = e => { const f = e.target.files[0]; if (f) openProjectFile(f); e.target.value = ''; };
 $('#fileBg').onchange = e => { const f = e.target.files[0]; if (f) loadBgFile(f); e.target.value = ''; };
 $('#fileLogs').onchange = e => { const fs = [...e.target.files]; if (fs.length) handleFiles(fs); e.target.value = ''; };

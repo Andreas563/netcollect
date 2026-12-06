@@ -21,6 +21,7 @@ Spanning tree, LLDP, interfaces, time/NTP and reachability. Everything stays on 
 - **Multi-select**: in the topology, use ⬚ Select or Shift+drag for a box, Shift/Ctrl-click to add or remove one device, and Ctrl+A for all. The Devices table has checkboxes. You can bulk edit (type, vendor, role, site, notes), collect, set logins, arrange and remove.
 - **Insights per device**, exportable as a Markdown report. Each finding comes with a suggested configuration that you review and apply yourself.
 - **Collect all + schedule** (daily or every N hours) and optional start with Windows.
+- **🔑 Credentials** (top right): every saved login with its username, whether a password and an enable password are saved, when it last changed, and which devices use it. You can edit, delete, or add a login for several devices at once.
 - **Per-device logins**, encrypted with Windows DPAPI. Double-click a device to open an SSH session (Windows Terminal or SecureCRT).
 - Supports **legacy SSH algorithms** (diffie-hellman-group1/14-sha1, hmac-sha1/md5) for older switches.
 

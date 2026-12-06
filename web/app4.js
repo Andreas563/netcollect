@@ -86,7 +86,8 @@ function decideRogue(list, picks, ignoreRest, collect) {
 }
 
 function appChrome() {
-  $('#appBtns').innerHTML = `<button class="btn sm" id="btnData" title="Open the folder where projects, collected output, scans and logs are saved">Data folder</button> <button class="btn sm ghost" id="btnQuit" title="Stop NETCOLLECT (also in the tray icon)">Quit</button>`;
+  $('#appBtns').innerHTML = `<button class="btn sm ${ui.tab === 'creds' ? 'on' : ''}" id="btnCreds" title="Saved logins: see, change or delete them, and which devices use them">🔑 Credentials</button> <button class="btn sm" id="btnData" title="Open the folder where projects, collected output, scans and logs are saved">Data folder</button> <button class="btn sm ghost" id="btnQuit" title="Stop NETCOLLECT (also in the tray icon)">Quit</button>`;
+  $('#btnCreds').onclick = () => go('creds');
   $('#btnData').onclick = () => api('/api/open', { what: 'data' }).catch(e => toast(esc(e.message), { err: true }));
   $('#btnQuit').onclick = async () => {
     if (JOB.cur && JOB.snap?.state === 'running' && !await confirmBox('Quit', 'A job is still running. Quit anyway?', 'Quit', true)) return;
@@ -134,7 +135,7 @@ function renderCollect(pg) {
     ${warn ? `<div class="ins crit"><div class="tt">${!info.ssh ? 'Windows OpenSSH client not found' : 'Pseudo console not available'}</div><div class="dd">${!info.ssh ? 'Install it: Settings → System → Optional features → Add a feature → “OpenSSH Client”, then restart NETCOLLECT.' : 'Windows 10 version 1809 or newer is required.'}</div></div>` : ''}
     <div class="grid2">
       <div class="card"><h3>1 · Default login</h3>
-        <p class="muted" style="margin-top:0;font-size:12.5px">Used for every switch that has no login of its own (set those in the list below).</p>
+        <p class="muted" style="margin-top:0;font-size:12.5px">Used for every switch that has no login of its own (set those in the list below). <a href="#" onclick="go('creds');return false">See all saved credentials →</a></p>
         <div class="form">
           <label>Username</label><input type="text" id="cUser" value="${esc(st.username)}" autocomplete="off" spellcheck="false">
           <label>Password</label><input type="password" id="cPw" value="${esc(CRED.pw)}" placeholder="${defaultCred()?.hasPassword ? 'saved – leave empty to use it' : ''}" autocomplete="new-password">
@@ -556,4 +557,80 @@ function paintPing() {
   box.innerHTML = rows.length ? tableHtml('ping', cols, rows) : '<p class="muted">Choose the options and press Start.</p>';
   const w1 = $('.tbl-wrap', box); if (w1) { w1.scrollLeft = sl; w1.scrollTop = stp; }
   bindSort(box, paintPing); bindGoto(box);
+}
+
+/* ---------- Credentials page: all saved logins, which devices use them, edit / delete ---------- */
+function credUsers(c) {
+  const devs = P.switches.filter(s => s.ip);
+  if (c.key) return devs.filter(s => s.ip === c.key);
+  return devs.filter(s => !credFor(s.ip));        // default login: every device without its own login
+}
+function devChip(s) { const st = P.sites.find(x => x.id === s.siteId); return `<span class="chip" data-cgoto="${s.id}" title="${esc(st?.name || '')} · ${esc(s.ip)}">${esc(s.hostname)}${P.sites.length > 1 ? ` <span class="muted">${esc(st?.name || '')}</span>` : ''}</span>`; }
+function credEditDialog(key, title, after) {
+  const c = (JOB.creds || []).find(x => x.key === key);
+  modal({ title, body: `<p class="muted" style="margin-top:0">Stored encrypted with Windows DPAPI for your Windows user. Saved passwords are never shown – leave a password field empty to keep it.</p>
+    <div class="form"><label>Username</label><input type="text" id="ceUser" value="${esc(c?.user || '')}" autocomplete="off">
+    <label>Password</label><input type="password" id="cePw" placeholder="${c?.hasPassword ? 'saved – leave empty to keep' : ''}" autocomplete="new-password">
+    <label>Enable password</label><input type="password" id="ceEn" placeholder="${c?.hasEnable ? 'saved – leave empty to keep' : 'optional'}" autocomplete="new-password"></div>`,
+    buttons: [{ label: 'Cancel' }, { label: 'Save', cls: 'primary', onClick: bg => {
+      const u = $('#ceUser', bg).value.trim(), pw = $('#cePw', bg).value, en = $('#ceEn', bg).value;
+      if (!u || (!pw && !c?.hasPassword)) { toast('Username and password are required.', { err: true }); return false; }
+      api('/api/creds', { key, username: u, password: pw, enable: en, keep: true }).then(x => { JOB.creds = x; toast('Login saved (encrypted).'); after?.(); }).catch(e => toast(esc(e.message), { err: true }));
+    } }] });
+}
+function credAddDialog(after) {
+  const devs = P.switches.filter(s => s.ip).sort((a, b) => a.hostname.localeCompare(b.hostname));
+  if (!devs.length) return toast('No devices with an IP address yet.', { err: true });
+  modal({ title: 'Add a login for devices', width: 640, body: `<p class="muted" style="margin-top:0">The login is saved for each ticked device and used instead of the default login.</p>
+    <input type="text" id="caFilter" placeholder="Filter devices…" style="width:100%;margin-bottom:6px">
+    <div id="caList" style="max-height:240px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:6px 10px">${devs.map(s => `<label class="chk" style="display:flex;gap:8px;padding:2px 0" data-f="${esc((s.hostname + ' ' + s.ip).toLowerCase())}"><input type="checkbox" value="${esc(s.ip)}">${esc(s.hostname)} <span class="muted mono">${esc(s.ip)}</span>${credFor(s.ip) ? ' <span class="badge info">has own login</span>' : ''}</label>`).join('')}</div>
+    <div class="form" style="margin-top:10px"><label>Username</label><input type="text" id="caUser" autocomplete="off"><label>Password</label><input type="password" id="caPw" autocomplete="new-password"><label>Enable password</label><input type="password" id="caEn" placeholder="optional" autocomplete="new-password"></div>`,
+    buttons: [{ label: 'Cancel' }, { label: 'Save', cls: 'primary', onClick: bg => {
+      const ips = [...new Set($$('#caList input:checked', bg).map(i => i.value))];
+      const u = $('#caUser', bg).value.trim(), pw = $('#caPw', bg).value, en = $('#caEn', bg).value;
+      if (!ips.length) { toast('Tick at least one device.', { err: true }); return false; }
+      if (!u || !pw) { toast('Username and password are required.', { err: true }); return false; }
+      (async () => { for (const ip of ips) { try { JOB.creds = await api('/api/creds', { key: ip, username: u, password: pw, enable: en, keep: true }); } catch (e) { } } toast(`Login saved for ${ips.length} device(s).`); after?.(); })();
+    } }] });
+  setTimeout(() => { const f = $('#caFilter'); if (f) f.oninput = () => $$('#caList label').forEach(l => l.style.display = l.dataset.f.includes(f.value.toLowerCase()) ? '' : 'none'); }, 30);
+}
+async function renderCreds(pg) {
+  $('#btnCreds')?.classList.add('on');
+  pg.innerHTML = '<h2>Credentials</h2><p class="muted">Loading…</p>';
+  await loadCreds();
+  if (ui.tab !== 'creds') return;
+  const list = (JOB.creds || []).slice().sort((a, b) => (a.key ? 1 : 0) - (b.key ? 1 : 0) || a.user.localeCompare(b.user) || a.key.localeCompare(b.key));
+  const def = list.find(c => !c.key);
+  // credentials grouped by username: which devices log in with which user
+  const byUser = {};
+  for (const c of list) { const u = credUsers(c); (byUser[c.user] ||= { users: new Set(), entries: 0, dflt: false }); byUser[c.user].entries++; if (!c.key) byUser[c.user].dflt = true; u.forEach(s => byUser[c.user].users.add(s)); }
+  const rowsHtml = list.map(c => {
+    const users = credUsers(c); const i = (JOB.creds || []).indexOf(c);
+    const name = !c.key ? '<b>Default login</b><div class="muted" style="font-size:11.5px">used by every device without its own login</div>'
+      : users.length ? `<span class="mono">${esc(c.key)}</span>` : `<span class="mono">${esc(c.key)}</span> <span class="badge warn">not used by any device</span>`;
+    const chips = users.length > 40 ? users.slice(0, 40).map(devChip).join('') + `<span class="muted"> … and ${users.length - 40} more</span>` : users.map(devChip).join('');
+    return `<tr><td>${name}</td><td class="mono">${esc(c.user)}</td><td>${c.hasPassword ? '<span class="flag ok">saved</span>' : '<span class="flag warn">missing</span>'}</td><td>${c.hasEnable ? '<span class="flag ok">saved</span>' : '<span class="dim">–</span>'}</td>
+      <td class="muted" style="font-size:12px">${c.updated ? esc(new Date(c.updated).toLocaleString()) : ''}</td>
+      <td><div style="display:flex;flex-wrap:wrap;gap:4px;max-width:520px">${chips || '<span class="dim">none</span>'}</div></td>
+      <td style="white-space:nowrap"><button class="btn sm" data-cedit="${i}">Edit</button> <button class="btn sm danger" data-cdel="${i}">Delete</button></td></tr>`;
+  }).join('');
+  const noLogin = P.switches.filter(s => s.ip && !credFor(s.ip));
+  pg.innerHTML = `<h2>Credentials</h2>
+    <p class="lead">All saved logins. They are encrypted with Windows DPAPI for your Windows user and stored only on this PC (<span class="mono">%LOCALAPPDATA%\\NETCOLLECT</span>). Passwords are never shown and never sent to this page. A device uses its own login if it has one, otherwise the default login.</p>
+    <div class="row" style="margin-bottom:12px;gap:8px"><button class="btn primary" id="crAdd">＋ Add login for devices…</button>${def ? '' : '<button class="btn" id="crDef">Set default login…</button>'}
+      <span class="muted" style="margin-left:auto">${list.length} saved login(s) · ${P.switches.filter(s => s.ip).length} device(s) with IP${!def && noLogin.length ? ` · <span style="color:var(--amber)">${noLogin.length} device(s) without any login</span>` : ''}</span></div>
+    ${list.length ? `<div class="card" style="margin-bottom:14px"><h3 style="margin-top:0">By username</h3><div style="display:flex;flex-direction:column;gap:8px">${Object.entries(byUser).map(([u, g]) => `<div><span class="mono"><b>${esc(u)}</b></span> <span class="muted">· ${g.users.size} device(s)${g.dflt ? ' · includes the default login' : ''} · ${g.entries} saved entr${g.entries === 1 ? 'y' : 'ies'}</span></div>`).join('')}</div></div>` : ''}
+    ${list.length ? `<div class="tbl-wrap"><table class="t"><thead><tr><th>Login for</th><th>Username</th><th>Password</th><th>Enable</th><th>Changed</th><th>Used by</th><th></th></tr></thead><tbody>${rowsHtml}</tbody></table></div>`
+      : '<p class="muted">No saved logins yet. Save the default login on the Collect tab, or add a login for specific devices.</p>'}`;
+  const again = () => { if (ui.tab === 'creds') renderCreds(pg); };
+  $('#crAdd').onclick = () => credAddDialog(again);
+  if ($('#crDef')) $('#crDef').onclick = () => credEditDialog('', 'Default login', again);
+  $$('[data-cedit]', pg).forEach(b => b.onclick = () => { const c = JOB.creds[+b.dataset.cedit]; credEditDialog(c.key, c.key ? `Login for ${c.key}` : 'Default login', again); });
+  $$('[data-cdel]', pg).forEach(b => b.onclick = async () => {
+    const c = JOB.creds[+b.dataset.cdel]; const n = credUsers(c).length;
+    if (!await confirmBox('Delete login', `Delete the ${c.key ? 'login for <b>' + esc(c.key) + '</b>' : '<b>default login</b>'} (user <b>${esc(c.user)}</b>)?${n ? `<br><br>${n} device(s) use it${c.key ? ' – they will use the default login instead' : ' and will need another login to collect'}.` : ''}`, 'Delete', true)) return;
+    try { JOB.creds = await api('/api/creds', { key: c.key, remove: true }); toast('Login deleted.'); } catch (e) { toast(esc(e.message), { err: true }); }
+    again();
+  });
+  $$('[data-cgoto]', pg).forEach(ch => ch.onclick = () => { const s = swById(ch.dataset.cgoto); if (!s) return; P.activeSiteId = s.siteId; go('topology', s.id); });
 }
