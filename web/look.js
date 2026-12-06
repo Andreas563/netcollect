@@ -272,13 +272,13 @@ function rememberLayout(s) {
 }
 function switchLayout(mode) {
   const s = site(); if (layoutMode(s) === mode) return;
-  rememberLayout(s); s.layoutMode = mode;
+  const layoutModeBefore = layoutMode(s); rememberLayout(s); s.layoutMode = mode;
   const L0 = s.layouts[mode]; const L = L0 && (L0.v || 1) === (LAYOUT_V[mode] || 1) ? L0 : null; const sws = siteSw();
   const missing = !L || sws.some(d => !L.pos?.[d.id]);
   const calc = missing ? computeLayout(mode, sws) : null;
   for (const d of sws) { const p = L?.pos?.[d.id]; if (p) { d.x = p[0]; d.y = p[1]; } else if (calc?.[d.id]) { d.x = calc[d.id].x; d.y = calc[d.id].y; } }
-  if (calc && !L) { keepPairsTogether(sws); resolveOverlaps(sws.filter(d => !schemHidden(d))); }
   for (const l of P.links) if (l.siteId === s.id) l.bend = L?.bend?.[l.id] || null;
+  if (calc && !L) tidyLayout(sws, mode, s.layouts[layoutModeBefore]?.pos || {});
   save(); renderTopology($('#main')); fit();
 }
 function rearrange() {
@@ -286,9 +286,8 @@ function rearrange() {
   const sws = siteSw(); const before = sws.map(d => [d.id, d.x, d.y]);
   const pos = computeLayout(mode, sws);
   for (const d of sws) if (pos[d.id]) { d.x = pos[d.id].x; d.y = pos[d.id].y; }
-  // stack pairs side by side, your groups together, then nothing may overlap: devices, their text and badges
-  keepPairsTogether(sws); keepGroupsTogether(sws, Object.fromEntries(before.map(([i, x, y]) => [i, [x, y]]))); resolveOverlaps(sws.filter(d => !schemHidden(d)));
   for (const l of P.links) if (l.siteId === s.id) l.bend = null;
+  tidyLayout(sws, mode, Object.fromEntries(before.map(([i, x, y]) => [i, [x, y]])));
   save(); drawTopo(); fit(); updateLayoutBar();
   toast(`Re-arranged (${LAYOUTS.find(x => x[0] === mode)[1]}).`, { action: 'Undo', onAction: () => { for (const [id, x, y] of before) { const d = swById(id); if (d) { d.x = x; d.y = y; } } save(); drawTopo(); } });
 }
@@ -681,7 +680,7 @@ function computeSchematic(sws) {
     if (seen.has(id)) return; seen.add(id);
     let ch = (kids[id] || []).map(k => byId[k]).filter(Boolean).sort((a, b) => (kids[b.id]?.length ? 1 : 0) - (kids[a.id]?.length ? 1 : 0) || a.hostname.localeCompare(b.hostname));
     { const o = []; for (const c of ch) { if (o.includes(c)) continue; o.push(c); const pe = mcPeer(c); if (pe && ch.includes(pe) && !o.includes(pe)) o.push(pe); } ch = o; }
-    pos[id] = { x: depth * colW, y: row * rowH };
+    pos[id] = { x: depth * colW + schemW(byId[id]) / 2, y: row * rowH };
     if (!ch.length) { row++; return; }
     for (const c of ch) place(c.id, depth + 1, seen);
   };
@@ -701,10 +700,13 @@ function drawSchematic() {
   let L = '', E = '', N = '';
   const box = S => ({ l: S.x - schemW(S) / 2, r: S.x + schemW(S) / 2, t: S.y - SCHEM_H / 2, b: S.y + SCHEM_H / 2 });
   // tree: elbow lines from the parent's right side to the child's left side
+  const busX = {};   // one vertical line per parent and column: the children's lines join it instead of running side by side
+  for (const [c, p] of Object.entries(parent)) { const C = swById(c), Pp = swById(p); if (!C || !Pp) continue; const k = p + '|' + Math.round(C.x / 40); busX[k] = Math.min(busX[k] ?? 1e9, box(C).l - 16); }
   for (const [c, p] of Object.entries(parent)) {
     const C = swById(c), Pp = swById(p); if (!C || !Pp) continue;
     const a = box(Pp), b = box(C);
-    const xm = b.l - 16 > a.r ? b.l - 16 : (a.r + b.l) / 2;
+    const bx0 = busX[p + '|' + Math.round(C.x / 40)];
+    const xm = bx0 > a.r + 4 ? bx0 : b.l - 16 > a.r ? b.l - 16 : (a.r + b.l) / 2;
     const col = C.data ? RC[regionKey(C)] : '#6b7785';
     const pi = ports[c] || {}; const isSel = sel?.type === 'link' && sel.id === pi.link;
     const d = b.l > a.r ? `M${a.r} ${Pp.y}H${xm}V${C.y}H${b.l}` : `M${Pp.x} ${a.b}V${(a.b + b.t) / 2}H${C.x}V${b.t}`;
@@ -736,7 +738,7 @@ function drawSchematic() {
     const ltr = !blk && !pairUp && (box(A).r < box(B).l || box(B).r < box(A).l);
     if (ltr) {
       const Lf = box(A).r < box(B).l ? A : B, Rt = Lf === A ? B : A, a2 = box(Lf), b2 = box(Rt);
-      const xm = b2.l - 16 > a2.r ? b2.l - 16 : (a2.r + b2.l) / 2; const d2 = `M${a2.r} ${Lf.y}H${xm}V${Rt.y}H${b2.l}`;
+      const xm = b2.l - 26 > a2.r + 6 ? b2.l - 26 : (a2.r + b2.l) / 2; const d2 = `M${a2.r} ${Lf.y + 7}H${xm}V${Rt.y + 7}H${b2.l}`;
       const col2 = Rt.data ? RC[regionKey(Rt)] : '#6b7785';
       L += `<g class="lkg ${isSel ? 'sel' : ''}" data-link="${l.id}"><path d="${d2}" stroke="transparent" stroke-width="10" fill="none"/><path d="${d2}" stroke="${isSel ? '#ffffff' : col2}" stroke-opacity=".8" stroke-width="1.6" fill="none"/><title>${esc(A.hostname)} ${esc(l.a.port || '')} ↔ ${esc(B.hostname)} ${esc(l.b.port || '')}</title></g>`;
       continue;
@@ -893,5 +895,161 @@ function keepGroupsTogether(list, before) {
     if (m.length < 2) continue;
     const anchor = m[0], b0 = before[anchor.id]; if (!b0) continue;
     for (const S of m.slice(1)) { const b = before[S.id]; if (b) { S.x = anchor.x + (b[0] - b0[0]); S.y = anchor.y + (b[1] - b0[1]); } }
+  }
+}
+
+
+/* ---------- undo / redo (Ctrl+Z, Ctrl+Y) ----------
+   Every change that is saved or drawn by hand becomes one step: moving devices and cable bends, re-arrange,
+   layout switch, groups, tags, edits, deletes, cables, sites. The view (zoom/pan) and settings are not steps.
+   Steps live in memory only and hold no collected output (that stays shared), so they cost little. */
+const HIST = { P: null, cur: null, undo: [], redo: [], max: 100, grave: {}, data: {} };
+function histSnap() {
+  const img = [];
+  const json = JSON.stringify({ name: P.name, activeSiteId: P.activeSiteId, sites: P.sites, switches: P.switches, links: P.links }, function (k, v) {
+    if (k === 'data' && this && this.hostname !== undefined && this.id) return undefined;      // collected output is not part of a step
+    if (k === 'view' && this && this.id && this.hostname === undefined && this.a === undefined) return undefined; // zoom / pan of a site
+    if (k === 'img' && typeof v === 'string' && v.length > 1000) { img.push(v); return '\u0000img' + (img.length - 1); }
+    return v;
+  });
+  return { json, img };
+}
+function histTrackData() {
+  // remember collected output of devices that disappear, so undoing a delete brings the device back complete
+  const now = {}; for (const d of P.switches) if (d.data) now[d.id] = d.data;
+  for (const id in HIST.data) if (!(id in now)) HIST.grave[id] = HIST.data[id];
+  HIST.data = now;
+}
+function histCommit() {
+  if (typeof APP !== 'undefined' && APP && !APP.ready) return;
+  if (HIST.P !== P) { HIST.P = P; HIST.cur = histSnap(); HIST.undo = []; HIST.redo = []; HIST.grave = {}; HIST.data = {}; histTrackData(); histButtons(); return; }
+  const s = histSnap(); if (s.json === HIST.cur.json) return;
+  HIST.undo.push(HIST.cur); if (HIST.undo.length > HIST.max) HIST.undo.shift();
+  HIST.cur = s; HIST.redo = []; histTrackData(); histButtons();
+}
+function histApply(snap) {
+  const cur = Object.fromEntries(P.switches.map(d => [d.id, d])), views = Object.fromEntries(P.sites.map(s => [s.id, s.view]));
+  const d = JSON.parse(snap.json, (k, v) => typeof v === 'string' && v.startsWith('\u0000img') ? snap.img[+v.slice(4)] : v);
+  for (const S of d.switches) { const o = cur[S.id]; const data = o ? o.data : HIST.grave[S.id]; if (data) S.data = data; }
+  for (const S of P.switches) if (S.data && !d.switches.some(x => x.id === S.id)) HIST.grave[S.id] = S.data;
+  for (const s of d.sites) s.view = views[s.id] || s.view || { x: 0, y: 0, k: 1 };
+  P.name = d.name; P.sites = d.sites; P.switches = d.switches; P.links = d.links;
+  P.activeSiteId = P.sites.some(s => s.id === d.activeSiteId) ? d.activeSiteId : P.sites[0].id;
+  ui.sel = null; ui.multi?.clear(); ui.linkFrom = null;
+  HIST.data = {}; for (const S of P.switches) if (S.data) HIST.data[S.id] = S.data;
+}
+function histStep(from, to, word) {
+  if (typeof drag !== 'undefined' && drag) return;
+  histCommit();                                   // a change that was not saved yet becomes its own step first
+  if (!from.length) { toast(`Nothing to ${word.toLowerCase()}.`); return; }
+  to.push(HIST.cur); HIST.cur = from.pop(); histApply(HIST.cur);
+  save(); render(); histButtons(); toast(`${word} ✓`);
+}
+function undo() { histStep(HIST.undo, HIST.redo, 'Undo'); }
+function redo() { histStep(HIST.redo, HIST.undo, 'Redo'); }
+function histButtons() {
+  const u = document.getElementById('btnUndo'), r = document.getElementById('btnRedo');
+  if (u) { u.disabled = !HIST.undo.length; u.title = `Undo (Ctrl+Z)${HIST.undo.length ? ` · ${HIST.undo.length} step(s)` : ''}`; }
+  if (r) { r.disabled = !HIST.redo.length; r.title = `Redo (Ctrl+Y)${HIST.redo.length ? ` · ${HIST.redo.length} step(s)` : ''}`; }
+}
+document.getElementById('btnUndo')?.addEventListener('click', () => undo());
+document.getElementById('btnRedo')?.addEventListener('click', () => redo());
+
+
+/* ---------- cleaner drawings: fewer crossing cables, no cable through a device ---------- */
+function tidyLayout(sws, mode, before) {
+  const t0 = performance.now();
+  if (mode !== 'schematic') { try { untangle(sws, mode); } catch (e) { console.error(e); } }
+  keepPairsTogether(sws); keepGroupsTogether(sws, before || {}); resolveOverlaps(sws.filter(d => !schemHidden(d)));
+  if (mode !== 'schematic') { try { autoBend(sws); } catch (e) { console.error(e); } }
+  return performance.now() - t0;
+}
+const nodeBox = (S, m = 0) => ({ l: S.x - nodeW(S) / 2 - m, r: S.x + nodeW(S) / 2 + m, t: S.y - nodeH(S) / 2 - m, b: S.y + nodeH(S) / 2 + m });
+function segHitsBox(x1, y1, x2, y2, b) {   // Liang-Barsky
+  let t0 = 0, t1 = 1; const dx = x2 - x1, dy = y2 - y1;
+  for (const [p, q] of [[-dx, x1 - b.l], [dx, b.r - x1], [-dy, y1 - b.t], [dy, b.b - y1]]) {
+    if (Math.abs(p) < 1e-9) { if (q < 0) return false; continue; }
+    const r = q / p; if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r; } else { if (r < t0) return false; if (r < t1) t1 = r; }
+  }
+  return t1 - t0 > 0.02;
+}
+function segCross(a, b, c, d) {
+  const o = (p, q, r) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+  const d1 = o(a, b, c), d2 = o(a, b, d), d3 = o(c, d, a), d4 = o(c, d, b);
+  if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) return 1;
+  // lying on top of each other (parallel and close) is worse than a crossing
+  const L1 = Math.hypot(b.x - a.x, b.y - a.y) || 1, L2 = Math.hypot(d.x - c.x, d.y - c.y) || 1;
+  if (Math.abs(d1) / L1 < 6 && Math.abs(d2) / L1 < 6) {
+    const ux = (b.x - a.x) / L1, uy = (b.y - a.y) / L1, pc = (c.x - a.x) * ux + (c.y - a.y) * uy, pd = (d.x - a.x) * ux + (d.y - a.y) * uy;
+    if (Math.min(Math.max(pc, pd), L1) - Math.max(Math.min(pc, pd), 0) > 8) return 3;
+  }
+  return 0;
+}
+/** swap devices that sit on the same level (same STP depth) when that gives fewer crossing cables and fewer cables through devices */
+function untangle(sws, mode) {
+  const ids = new Set(sws.map(s => s.id)), byId = Object.fromEntries(sws.map(s => [s.id, s]));
+  const seen = new Set(), E = [];
+  for (const l of siteLinks()) { if (!ids.has(l.a.sw) || !ids.has(l.b.sw) || l.a.sw === l.b.sw) continue; const k = [l.a.sw, l.b.sw].sort().join('|'); if (seen.has(k)) continue; seen.add(k); E.push([byId[l.a.sw], byId[l.b.sw]]); }
+  if (E.length < 2) return;
+  const inc = {}; E.forEach((e, i) => { (inc[e[0].id] ||= []).push(i); (inc[e[1].id] ||= []).push(i); });
+  const pairOf = new Set(sws.filter(s => s.group || (s.data?.mclag && mcPeer(s))).map(s => s.id));
+  const edgeCost = i => {
+    const [A, B] = E[i]; let c = 0;
+    for (let j = 0; j < E.length; j++) { if (j === i) continue; const [C, D] = E[j]; if (C === A || C === B || D === A || D === B) continue; c += segCross(A, B, C, D); }
+    for (const S of sws) if (S !== A && S !== B && segHitsBox(A.x, A.y, B.x, B.y, nodeBox(S, 4))) c += 4;
+    return c;
+  };
+  const localCost = (a, b) => {
+    const es = new Set([...(inc[a.id] || []), ...(inc[b.id] || [])]); let c = 0;
+    for (const i of es) c += edgeCost(i);
+    for (let j = 0; j < E.length; j++) { if (es.has(j)) continue; const [C, D] = E[j]; for (const S of [a, b]) if (segHitsBox(C.x, C.y, D.x, D.y, nodeBox(S, 4))) c += 4; }
+    return c;
+  };
+  const { depth } = depthMap();
+  const lv = {}; for (const s of sws) { if (!inc[s.id] || pairOf.has(s.id)) continue; const k = mode === 'organic' ? 'all' : depth[s.id] ?? 99; (lv[k] ||= []).push(s); }
+  const swap = (a, b) => { const x = a.x, y = a.y; a.x = b.x; a.y = b.y; b.x = x; b.y = y; };
+  const t0 = performance.now(), budget = sws.length > 200 ? 1500 : 800;
+  for (let pass = 0; pass < 6; pass++) {
+    let better = false;
+    for (const row of Object.values(lv)) {
+      if (row.length < 2) continue;
+      row.sort((a, b) => mode === 'ltr' ? a.y - b.y : a.x - b.x || a.y - b.y);
+      const win = row.length > 40 ? 10 : row.length;
+      for (let i = 0; i < row.length; i++) for (let j = i + 1; j < Math.min(row.length, i + 1 + win); j++) {
+        if (performance.now() - t0 > budget) return;
+        const a = row[i], b = row[j]; const c0 = localCost(a, b); if (!c0) continue;
+        swap(a, b); if (localCost(a, b) < c0 - 0.01) better = true; else swap(a, b);
+      }
+    }
+    if (!better) break;
+  }
+}
+/** a cable that still runs through another device gets a gentle bend around it */
+function autoBend(sws) {
+  const ids = new Set(sws.map(s => s.id)); const cnt = {};
+  const links = siteLinks().filter(l => ids.has(l.a.sw) && ids.has(l.b.sw));
+  for (const l of links) { const k = [l.a.sw, l.b.sw].sort().join('|'); cnt[k] = (cnt[k] || 0) + 1; }
+  const boxes = sws.map(S => [S, nodeBox(S, 6)]);
+  const hits = (A, B, hx, hy) => {   // quadratic curve through (hx,hy) at t = .5
+    const mx = (A.x + B.x) / 2, my = (A.y + B.y) / 2, cx = 2 * hx - mx, cy = 2 * hy - my; let n = 0;
+    for (let k = 1; k < 24; k++) {
+      const t = k / 24, u = 1 - t, x = u * u * A.x + 2 * u * t * cx + t * t * B.x, y = u * u * A.y + 2 * u * t * cy + t * t * B.y;
+      for (const [S, b] of boxes) if (S !== A && S !== B && x > b.l && x < b.r && y > b.t && y < b.b) { n++; break; }
+    }
+    return n;
+  };
+  for (const l of links) {
+    if (cnt[[l.a.sw, l.b.sw].sort().join('|')] > 1) continue;   // parallel cables already have their own curve
+    const A = swById(l.a.sw), B = swById(l.b.sw); if (!A || !B) continue;
+    const mx = (A.x + B.x) / 2, my = (A.y + B.y) / 2;
+    if (!hits(A, B, mx, my)) continue;
+    const len = Math.hypot(B.x - A.x, B.y - A.y) || 1, nx = -(B.y - A.y) / len, ny = (B.x - A.x) / len;
+    let best = null;
+    for (const o of [28, -28, 50, -50, 75, -75, 105, -105, 140, -140, 180, -180]) {
+      const h = hits(A, B, mx + nx * o, my + ny * o);
+      if (!best || h < best.h) best = { h, o };
+      if (!h) break;
+    }
+    if (best && best.h < hits(A, B, mx, my)) l.bend = { dx: Math.round(nx * best.o), dy: Math.round(ny * best.o) };
   }
 }

@@ -385,6 +385,11 @@ document.addEventListener('dblclick', e => { if (e.target.closest('[data-site]')
 document.addEventListener('change', e => { if (e.target.id === 'instSel') { site().inst = e.target.value; save(); render(); } });
 document.addEventListener('keydown', e => {
   if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) || $('.modal-bg')) return;
+  if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+    const k = e.key.toLowerCase();
+    if (k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); return; }
+    if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); redo(); return; }
+  }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && ['topology', 'switches'].includes(ui.tab)) { e.preventDefault(); selectIds(siteSw().map(s => s.id), false); if (ui.tab === 'topology') { drawTopo(); renderPanel(); } else renderMain(); return; }
   if (e.key === 'Escape' && ui.multi.size) { ui.sel = null; ui.multi.clear(); if (ui.tab === 'topology') { drawTopo(); renderPanel(); } else renderMain(); return; }
   if (e.key === 'Escape') { if (ui.linkMode || ui.bgEdit) { ui.linkMode = false; ui.linkFrom = null; ui.bgEdit = false; render(); } else if (ui.sel) { ui.sel = null; drawTopo(); renderPanel(); } }

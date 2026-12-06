@@ -79,6 +79,7 @@ const ui = { tab: 'topology', sel: null, linkFrom: null, bgEdit: false, colorBy:
 let saveTimer = null;
 function save(now) {
   clearTimeout(saveTimer);
+  try { histCommit(); } catch (e) { console.error(e); }
   if (APP) {
     if (!APP.ready) return;
     setSaveState('Saving…');
