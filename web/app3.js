@@ -393,6 +393,7 @@ document.addEventListener('keydown', e => {
     else if (ui.sel.type === 'sw') deleteSwitch(ui.sel.id);
     else { const l = P.links.find(x => x.id === ui.sel.id); if (l) { P.links = P.links.filter(x => x !== l); ui.sel = null; save(); drawTopo(); renderPanel(); toast('Cable deleted.'); } }
   }
+  if (e.key.toLowerCase() === 'f' && (e.ctrlKey || e.metaKey) && ui.tab === 'topology' && $('#tbFind')) { e.preventDefault(); $('#tbFind').focus(); $('#tbFind').select(); return; }
   if (e.key === 'f' && ui.tab === 'topology') fit();
 });
 $('#fileProject').onchange = e => { const f = e.target.files[0]; if (f) openProjectFile(f); e.target.value = ''; };

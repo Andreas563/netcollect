@@ -103,7 +103,7 @@ const swById = id => P.switches.find(s => s.id === id);
 /* ---------- STP helpers ---------- */
 function siteInstances(sid = site().id) {
   const set = new Set();
-  for (const s of siteSw(sid)) for (const k of Object.keys(s.data?.stp?.instances || {})) set.add(k);
+  for (const s of siteSw(sid)) { for (const k of Object.keys(s.data?.stp?.instances || {})) set.add(k); for (const k of Object.keys(s.data?.region?.instances || {})) set.add(k); }
   const arr = [...set].sort((a, b) => (a.startsWith('MST') ? 0 : 1) - (b.startsWith('MST') ? 0 : 1) || parseInt(a.replace(/\D/g, '')) - parseInt(b.replace(/\D/g, '')));
   return arr;
 }
@@ -641,4 +641,11 @@ function setShowAPs(on) {
     P.switches = P.switches.filter(x => !ids.has(x.id)); P.links = P.links.filter(l => !ids.has(l.a.sw) && !ids.has(l.b.sw));
   } else for (const s of P.sites) relink(s.id);
   save();
+}
+
+/** VLANs mapped to an MST instance (from mst-config / running config), and how many switches have data for it */
+function instInfo(id, sid = site().id) {
+  const vl = new Set(); let withData = 0, cfg = 0;
+  for (const s of siteSw(sid)) { const v = s.data?.region?.instances?.[id]; if (v) { vl.add(v); cfg++; } if (s.data?.stp?.instances?.[id]) withData++; }
+  return { vlans: [...vl].join(' / '), withData, cfg };
 }

@@ -164,7 +164,7 @@ function apNodeSvg(S, isSel) {
 }
 
 /* ---------- topology layouts: each layout keeps its own positions per site ---------- */
-const LAYOUTS = [['free', 'Free (your own)'], ['tree', 'STP tree'], ['radial', 'Radial from root'], ['layers', 'Layers by role'], ['organic', 'Organic'], ['grid', 'Grid']];
+const LAYOUTS = [['free', 'Free (your own)'], ['tree', 'STP tree'], ['ltr', 'Root on the left'], ['radial', 'Radial from root'], ['layers', 'Layers by role'], ['organic', 'Organic'], ['grid', 'Grid']];
 function layoutGaps(sws) { return { gx: Math.max(225, Math.max(...sws.map(nodeW)) + 40), gy: Math.max(165, Math.max(...sws.map(nodeH)) + 100) }; }
 function computeTree(sws) {
   const pos = {}; const { depth, start } = depthMap(); const levels = {};
@@ -176,6 +176,25 @@ function computeTree(sws) {
     else row.sort((a, b) => (a === start ? -1 : b === start ? 1 : a.hostname.localeCompare(b.hostname)));
     const per = k === 99 ? 8 : 12;
     row.forEach((s, i) => { const sub = Math.floor(i / per), j = i % per, cnt = Math.min(per, row.length - sub * per); pos[s.id] = { x: Math.round((j - (cnt - 1) / 2) * gx), y: Math.round((li + sub * 0.55) * gy + (k === 99 ? 60 : 0)) }; });
+  });
+  return pos;
+}
+/** root bridge on the left, every hop one column further right */
+function computeLtr(sws) {
+  const pos = {}; const { depth, start } = depthMap(); const cols = {};
+  for (const s of sws) { const d = depth[s.id]; (cols[d == null ? 99 : d] ||= []).push(s); }
+  const mw = Math.max(...sws.map(nodeW)), gy = Math.max(...sws.map(nodeH)) + 26;
+  const keys = Object.keys(cols).map(Number).sort((a, b) => a - b);
+  let colX = 0;
+  keys.forEach((k, ci) => {
+    let col = cols[k];
+    if (ci > 0) { const bary = s => { const ns = neighborsOf(s.id).map(x => pos[x.other.sw]?.y).filter(v => v != null); return ns.length ? ns.reduce((a, b) => a + b, 0) / ns.length : 1e9; }; col = col.map(s => [s, bary(s)]).sort((a, b) => a[1] - b[1] || a[0].hostname.localeCompare(b[0].hostname)).map(a => a[0]); }
+    else col.sort((a, b) => (a === start ? -1 : b === start ? 1 : a.hostname.localeCompare(b.hostname)));
+    const per = 14;   // very tall columns wrap into extra columns next to each other
+    const subs = Math.ceil(col.length / per);
+    if (k === 99) colX += 80;
+    col.forEach((s, i) => { const sub = Math.floor(i / per), j = i % per, cnt = Math.min(per, col.length - sub * per); pos[s.id] = { x: Math.round(colX + sub * (mw + 30)), y: Math.round((j - (cnt - 1) / 2) * gy) }; });
+    colX += subs * (mw + 30) + 110;
   });
   return pos;
 }
@@ -213,18 +232,32 @@ function computeOrganic(sws) {
   const P0 = sws.map(s => ({ id: s.id, x: pos[s.id].x + (Math.random() - 0.5) * 10, y: pos[s.id].y + (Math.random() - 0.5) * 10, w: nodeW(s), h: nodeH(s) }));
   const idx = Object.fromEntries(P0.map((p, i) => [p.id, i]));
   const edges = siteLinks().map(l => [idx[l.a.sw], idx[l.b.sw]]).filter(([a, b]) => a != null && b != null && a !== b);
-  const k = Math.max(...P0.map(p => p.w)) * 0.9 + 60; let temp = k * 2;
+  // ideal edge length from the typical (median) device width - keeps the drawing compact
+  const ws = P0.map(p => p.w).sort((a, b) => a - b), med = ws[Math.floor(ws.length / 2)];
+  const k = med * 0.62 + 34; let temp = k * 1.5;
   const iters = n > 300 ? 120 : 300;
   for (let it = 0; it < iters; it++) {
     const dx = new Float64Array(n), dy = new Float64Array(n);
     for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
       let x = P0[i].x - P0[j].x, y = P0[i].y - P0[j].y; let d = Math.hypot(x, y) || 0.1;
-      const f = k * k / d * (d < (P0[i].w + P0[j].w) / 2 + 30 ? 3 : 1);
+      const near = d < (P0[i].w + P0[j].w) / 2 + 24;   // push apart only as much as needed to avoid overlap
+      const f = k * k / d * (near ? 2.5 : 0.55);
       dx[i] += x / d * f; dy[i] += y / d * f; dx[j] -= x / d * f; dy[j] -= y / d * f;
     }
     for (const [a, b] of edges) { const x = P0[a].x - P0[b].x, y = P0[a].y - P0[b].y, d = Math.hypot(x, y) || 0.1, f = d * d / k; dx[a] -= x / d * f; dy[a] -= y / d * f; dx[b] += x / d * f; dy[b] += y / d * f; }
+    // gentle pull towards the centre keeps the drawing compact
+    let cx = 0, cy = 0; for (const q of P0) { cx += q.x; cy += q.y; } cx /= n; cy /= n;
+    for (let i = 0; i < n; i++) { dx[i] -= (P0[i].x - cx) * 0.06; dy[i] -= (P0[i].y - cy) * 0.06; }
     for (let i = 0; i < n; i++) { const d = Math.hypot(dx[i], dy[i]) || 1; P0[i].x += dx[i] / d * Math.min(d, temp); P0[i].y += dy[i] / d * Math.min(d, temp) * 0.8; }
     temp *= 0.985;
+  }
+  // devices without any cable: a tidy row under the drawing instead of drifting away
+  const deg = new Array(n).fill(0); for (const [a, b] of edges) { deg[a]++; deg[b]++; }
+  const con = P0.filter((p, i) => deg[i] > 0), lone = P0.filter((p, i) => !deg[i]);
+  if (con.length && lone.length) {
+    const x0 = Math.min(...con.map(p => p.x)), y1 = Math.max(...con.map(p => p.y + p.h / 2));
+    const step = Math.max(...lone.map(p => p.w)) + 30;
+    lone.forEach((p, i) => { p.x = x0 + (i % 8) * step; p.y = y1 + 120 + Math.floor(i / 8) * 90; });
   }
   const out = {}; for (const p of P0) out[p.id] = { x: Math.round(p.x), y: Math.round(p.y) };
   return out;
@@ -237,15 +270,16 @@ function computeGrid(sws) {
   list.forEach((s, i) => { pos[s.id] = { x: (i % cols) * gx, y: Math.floor(i / cols) * gy * 0.8 }; });
   return pos;
 }
-const computeLayout = (mode, sws) => ({ tree: computeTree, radial: computeRadial, layers: computeLayers, organic: computeOrganic, grid: computeGrid })[mode]?.(sws) || {};
+const computeLayout = (mode, sws) => ({ ltr: computeLtr, tree: computeTree, radial: computeRadial, layers: computeLayers, organic: computeOrganic, grid: computeGrid })[mode]?.(sws) || {};
+const LAYOUT_V = { organic: 2 };   // bump to recalculate a layout type after its algorithm changed
 function rememberLayout(s) {
   s.layouts ||= {}; const cur = s.layoutMode || 'free';
-  s.layouts[cur] = { pos: Object.fromEntries(siteSw(s.id).map(d => [d.id, [d.x, d.y]])), bend: Object.fromEntries(P.links.filter(l => l.siteId === s.id && l.bend).map(l => [l.id, l.bend])) };
+  s.layouts[cur] = { v: LAYOUT_V[cur] || 1, pos: Object.fromEntries(siteSw(s.id).map(d => [d.id, [d.x, d.y]])), bend: Object.fromEntries(P.links.filter(l => l.siteId === s.id && l.bend).map(l => [l.id, l.bend])) };
 }
 function switchLayout(mode) {
   const s = site(); if ((s.layoutMode || 'free') === mode) return;
   rememberLayout(s); s.layoutMode = mode;
-  const L = s.layouts[mode]; const sws = siteSw();
+  const L0 = s.layouts[mode]; const L = L0 && (L0.v || 1) === (LAYOUT_V[mode] || 1) ? L0 : null; const sws = siteSw();
   const missing = !L || sws.some(d => !L.pos?.[d.id]);
   const calc = missing && mode !== 'free' ? computeLayout(mode, sws) : null;
   for (const d of sws) { const p = L?.pos?.[d.id]; if (p) { d.x = p[0]; d.y = p[1]; } else if (calc?.[d.id]) { d.x = calc[d.id].x; d.y = calc[d.id].y; } }
@@ -277,4 +311,44 @@ function scanLearn(sw) {
     if (!x.hostname && sw.hostname && !isIp(sw.hostname)) x.hostname = sw.hostname;
     if (sw.data?.version && !x.sysdescr) x.sysdescr = [sw.model, sw.data.version].filter(Boolean).join(' ');
   }
+}
+
+/* ---------- find a device on the topology ---------- */
+function findMatches(q) {
+  q = q.trim().toLowerCase(); if (!q) return [];
+  const hit = s => [s.hostname, s.ip, devSerial(s), s.model, modelName(s), devMac(s), s.notes].filter(Boolean).join(' ').toLowerCase();
+  const list = P.switches.filter(s => hit(s).includes(q));
+  return list.sort((a, b) => (a.siteId === site().id ? 0 : 1) - (b.siteId === site().id ? 0 : 1) || (a.hostname.toLowerCase().startsWith(q) ? 0 : 1) - (b.hostname.toLowerCase().startsWith(q) ? 0 : 1) || a.hostname.localeCompare(b.hostname));
+}
+function findDim(S) { const q = (ui.find || '').trim().toLowerCase(); if (!q) return false; return !findMatches(q).includes(S); }
+function gotoDevice(sw) {
+  if (!sw) return;
+  const other = sw.siteId !== site().id;
+  if (other) { P.activeSiteId = sw.siteId; ui.sel = { type: 'sw', id: sw.id }; ui.multi.clear(); render(); }
+  ui.sel = { type: 'sw', id: sw.id }; ui.multi.clear();
+  const v = site().view; v.k = Math.max(v.k, 0.9);
+  drawTopo(); renderPanel(); centerOn(sw);
+}
+function bindFind() {
+  const inp = $('#tbFind'), box = $('#findList'); if (!inp) return;
+  let sel = 0, list = [];
+  const paint = () => {
+    list = findMatches(inp.value).slice(0, 10);
+    if (!inp.value.trim()) { box.hidden = true; return; }
+    box.hidden = false;
+    box.innerHTML = list.length ? list.map((s, i) => `<div class="fi ${i === sel ? 'on' : ''}" data-fi="${i}"><b>${esc(s.hostname)}</b> <span class="muted mono">${esc(s.ip || '')}</span>${s.siteId !== site().id ? ` <span class="badge info">${esc(P.sites.find(x => x.id === s.siteId)?.name || '')}</span>` : ''}<div class="muted" style="font-size:11px">${esc([modelName(s) || s.model, devSerial(s)].filter(Boolean).join(' · '))}</div></div>`).join('')
+      : '<div class="muted" style="padding:6px 8px">No device found</div>';
+    $$('[data-fi]', box).forEach(d => d.onmousedown = e => { e.preventDefault(); pick(+d.dataset.fi); });
+  };
+  const pick = i => { const s = list[i]; if (!s) return; box.hidden = true; gotoDevice(s); };
+  inp.oninput = () => { ui.find = inp.value; sel = 0; paint(); drawTopo(); };
+  inp.onkeydown = e => {
+    if (e.key === 'ArrowDown') { sel = Math.min(list.length - 1, sel + 1); paint(); e.preventDefault(); }
+    else if (e.key === 'ArrowUp') { sel = Math.max(0, sel - 1); paint(); e.preventDefault(); }
+    else if (e.key === 'Enter') { pick(sel); e.preventDefault(); }
+    else if (e.key === 'Escape') { inp.value = ''; ui.find = ''; box.hidden = true; drawTopo(); inp.blur(); }
+    e.stopPropagation();
+  };
+  inp.onfocus = () => { if (inp.value) paint(); };
+  inp.onblur = () => setTimeout(() => box.hidden = true, 150);
 }

@@ -23,7 +23,10 @@ Spanning tree, LLDP, interfaces, time/NTP and reachability. Everything stays on 
 - **Collect all + schedule** (daily or every N hours) and optional start with Windows.
 - **⚙ Settings** (top right): themes, double-click action, SSH client, snap to grid, default colours, access point display, collecting options and ping defaults.
 - **Themes**: Midnight, Daylight and Nord, plus fun themes (Alien invasion 👽, Jungle 🦜, Deep ocean 🐙, Unicorn disco 🦄, Space cats 🐱 and Retro terminal) with animal/alien device icons, background decoration and the occasional visitor flying across the drawing.
-- **Topology layouts**: Free, STP tree, Radial from root, Layers by role, Organic and Grid. Each layout remembers its own positions per site, so you can rearrange freely in any of them; "Keep as free" copies one to your Free layout. There's also an option to hide STP-blocked cables.
+- **Topology layouts**: Free, STP tree, Root on the left, Radial from root, Layers by role, Organic and Grid. Each layout remembers its own positions per site, so you can rearrange freely in any of them; "Keep as free" copies one to your Free layout. There's also an option to hide STP-blocked cables.
+- **Find a device** on the topology by name, IP, serial number, model or MAC (Ctrl+F). Devices that don't match are dimmed, and Enter jumps to the device, in any site.
+- **MST instances**: every configured instance (MST1, MST2 …) shows up in the STP instance list with its VLANs. ProVision switches are asked for each instance separately, and AOS-CX for all instances.
+- **Interfaces** are grouped per switch and drawn only when you open a switch, at most 200 rows at a time ("Show all" for more). A button opens all switches that have problems.
 - **Access points** are drawn as small icons; tick AP columns (name, IP, model, switch port) to show text.
 - **Scan results** pick up the vendor and name found when a switch is collected.
 - **🔑 Credentials** (top right): every saved login with its username, whether a password and an enable password are saved, when it last changed, and which devices use it. You can edit, delete, or add a login for several devices at once.

@@ -35,15 +35,15 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyTitle("NETCOLLECT")]
 [assembly: System.Reflection.AssemblyProduct("NETCOLLECT")]
 [assembly: System.Reflection.AssemblyDescription("Read-only network collector and topology viewer")]
-[assembly: System.Reflection.AssemblyVersion("3.4.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("3.4.0.0")]
+[assembly: System.Reflection.AssemblyVersion("3.5.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("3.5.0.0")]
 
 namespace NetCollect
 {
     // ------------------------------------------------------------------ application / tray
     static class App
     {
-        public const string Version = "3.4.0";
+        public const string Version = "3.5.0";
         public static string ProgramDir, DataDir, Token, SshPath, SshVersion = "";
         public static int Port;
         public static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
@@ -375,7 +375,7 @@ namespace NetCollect
             { "aruba", new[] { "show system", "show running-config", "show spanning-tree", "show spanning-tree detail", "show spanning-tree mst-config",
                                "show lldp info remote-device", "show trunks", "show interfaces brief", "show interfaces transceivers detail", "show ip route", "show time", "show ntp status", "show sntp" } },
             { "arubacx", new[] { "show system", "show running-config", "show spanning-tree", "show spanning-tree detail", "show spanning-tree summary root",
-                                 "show spanning-tree mst-config", "show spanning-tree inconsistent-ports", "show lldp neighbor-info",
+                                 "show spanning-tree mst-config", "show spanning-tree mst", "show spanning-tree inconsistent-ports", "show lldp neighbor-info",
                                  "show lldp neighbor-info detail", "show lacp aggregates", "show interface brief", "show interface", "show interface transceiver detail",
                                  "show ip interface brief", "show ip route", "show clock", "show ntp status" } },
             { "fortinet", new[] { "get system status", "show", "get switch stp settings", "diagnose stp instance list",
@@ -1021,6 +1021,14 @@ namespace NetCollect
                         if (c == "show clock" || c == "show time" || c == "get system status")
                             sb.Append("#STPCOLLECT pctime=" + sent.AddMilliseconds(cw.ElapsedMilliseconds / 2.0).ToString("yyyy-MM-ddTHH:mm:sszzz", System.Globalization.CultureInfo.InvariantCulture) + "\n");
                         timing.Append(c + "=" + cw.ElapsedMilliseconds + "ms/" + o.Length + "b; ");
+                        // ProVision: "show spanning-tree" only shows the CIST - add one command per configured MST instance (max 16)
+                        if (vendor == "aruba" && c == "show spanning-tree mst-config")
+                        {
+                            var ids = new List<int>();
+                            foreach (Match mi in Regex.Matches(o, @"^\s*(\d{1,2})\s+\d[\d,\- ]*\s*$", RegexOptions.Multiline))
+                            { int id = int.Parse(mi.Groups[1].Value); if (id >= 1 && id <= 64 && !ids.Contains(id)) ids.Add(id); }
+                            foreach (int id in ids.Take(16)) todo.Insert(i + 1, "show spanning-tree instance " + id);
+                        }
                         job.AddLog(who + " \u203a " + c + " \u2026 done (" + (cw.ElapsedMilliseconds / 1000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " s, " + (o.Length >= 1024 ? (o.Length / 1024) + " KB" : o.Length + " B") + ")");
                         // ProVision: the summary truncates names - ask for details (names, management IPs) of the ports that have neighbours
                         if (vendor == "aruba" && c == "show lldp info remote-device")

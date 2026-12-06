@@ -398,6 +398,8 @@ const Parser = (() => {
       if ((m = l.match(/(?:MST config ID|Configuration Name|config name)\s*:\s*(\S+)/i))) r.region = m[1];
       if ((m = l.match(/(?:MST config revision|Configuration Revision|revision)\s*:\s*(\d+)/i))) r.revision = m[1];
       if ((m = l.match(/digest\s*:\s*(\S+)/i))) r.digest = m[1].toLowerCase();
+      // instance → VLAN table ("1   10,20-30")
+      if ((m = l.match(/^\s*(?:MST|Instance\s*)?0*(\d{1,2})\s+(\d[\d,\- ]*)\s*$/i)) && +m[1] > 0 && +m[1] <= 64) (r.instances ||= {})['MST' + (+m[1])] = m[2].replace(/\s+/g, '');
     }
     return r;
   }
@@ -749,10 +751,19 @@ const Parser = (() => {
     let stp = null;
     const base = pick(secs, /^(show spanning-tree|sh spanning-tree)$/).map(s => parseStp(s.lines)).filter(s => Object.keys(s.instances).length);
     if (base.length) stp = base[base.length - 1];
-    for (const s of pick(secs, /^(show spanning-tree (detail|mst\b(?!-)|vlan)|diagnose stp instance|get switch stp instance)/)) stp = mergeStp(stp, parseStp(s.lines));
+    for (const s of pick(secs, /^(show spanning-tree (detail|mst\b(?!-)|vlan|instance)|diagnose stp instance|get switch stp instance)/)) stp = mergeStp(stp, parseStp(s.lines));
     if (!stp) stp = { protocol: '', enabled: null, instances: {} };
     for (const s of pick(secs, /^show spanning-tree summary root/)) parseStpSummaryRoot(s.lines, stp);
     for (const s of pick(secs, /mst-config|mst configuration/)) Object.assign(out.region, Object.fromEntries(Object.entries(parseMstCfg(s.lines)).filter(([, v]) => v)));
+    // configured MST instances from the running config, when mst-config output is missing
+    if (!out.region.instances) {
+      const ins = {};
+      for (const s2 of pick(secs, /^(show running-config|show run|show)$/)) for (const l of s2.lines) {
+        let m2;
+        if ((m2 = l.match(/^\s*spanning-tree\s+(?:instance|mst)\s+(\d{1,2})\s+vlans?\s+([\d,\- ]+)/i)) || (m2 = l.match(/^\s+instance\s+(\d{1,2})\s+vlans?\s+([\d,\- ]+)/i))) if (+m2[1] > 0) ins['MST' + (+m2[1])] = (ins['MST' + (+m2[1])] ? ins['MST' + (+m2[1])] + ',' : '') + m2[2].replace(/\s+/g, '');
+      }
+      if (Object.keys(ins).length) out.region.instances = ins;
+    }
     out.stp = stp;
     let ll = [];
     for (const s of pick(secs, /^(show lldp (neighbor-info|neighbors?|info remote-device)|get switch lldp neighbors-summary|show cdp neighbors)$/)) ll = ll.concat(lldpFromSummary(s.lines, vendor));

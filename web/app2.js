@@ -48,7 +48,7 @@ function renderNav() {
   const insts = siteInstances();
   $('#nav').innerHTML = TABS.map(([k, l]) => `<button data-tab="${k}" class="${ui.tab === k ? 'on' : ''}">${l}${k === 'switches' ? ` <span class="badge">${siteSw().length}</span>` : ''}${k === 'insights' && (c || w) ? ` <span class="badge ${c ? 'crit' : 'warn'}">${c || w}</span>` : ''}</button>`).join('') +
     `<span class="spacer"></span>` + (APP ? jobPill() : '') +
-    (insts.length ? `<label class="muted" style="font-size:12px;margin-right:6px">STP instance</label><select id="instSel" style="padding:3px 6px;font-size:12px;margin-right:8px">${insts.map(i => `<option ${i === curInst() ? 'selected' : ''}>${i}</option>`).join('')}</select>` : '') +
+    (insts.length ? `<label class="muted" style="font-size:12px;margin-right:6px">STP instance</label><select id="instSel" style="padding:3px 6px;font-size:12px;margin-right:8px">${insts.map(i => { const n = instInfo(i); return `<option value="${i}" ${i === curInst() ? 'selected' : ''}>${i}${n.vlans ? ' · VLAN ' + esc(n.vlans.length > 30 ? n.vlans.slice(0, 30) + '…' : n.vlans) : i === 'MST0' ? ' · CIST' : ''}${!n.withData ? ' · no data yet' : ''}</option>`; }).join('')}</select>` : '') +
     `<button class="btn ghost sm" id="siteSettings">Site settings</button>`;
 }
 function renderMain() {
@@ -153,8 +153,9 @@ function renderTopology(m) {
           ${(s.layoutMode || 'free') !== 'free' ? '<button class="btn sm" id="tbKeep" title="Use this arrangement as your Free layout too">Keep as free</button>' : ''}
           <button class="btn sm" id="tbFit" title="Zoom to fit">Fit</button>
           <button class="btn sm" id="tbCols" title="Choose what each device box shows">Columns ▾</button>
-          ${APP ? `<button class="btn sm" id="tbCollectAll" title="Collect all switches with an IP in this site">⟳ Collect all</button><button class="btn sm" id="tbPing" title="Ping every device with an IP in this site once (ICMP echo). For continuous ping with statistics use the Ping tab.">◉ Ping</button>` : ''}
+          ${APP ? `<button class="btn sm" id="tbCollectAll" title="Collect all switches with an IP in this site">⟳ Collect all</button>` : ''}
         </div>
+        <div class="tb-group" style="position:relative"><input type="search" id="tbFind" placeholder="🔍 Find device (name, IP, serial, model)…" value="${esc(ui.find || '')}" autocomplete="off" spellcheck="false" style="width:250px;padding:3px 8px;font-size:12px"><div id="findList" class="findlist" hidden></div></div>
         <div class="tb-group">
           <span class="lbl">Colour</span>
           <select id="tbColor">${[['stp', 'STP role'], ['tc', 'Topology changes'], ['vendor', 'Vendor'], ['role', 'Device role']].map(([k, l]) => `<option value="${k}" ${ui.colorBy === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
@@ -201,12 +202,12 @@ function bindTopo() {
   $('#tbAdd').onclick = () => addSwitchDialog();
   $('#tbLink').onclick = () => { ui.linkMode = !ui.linkMode; ui.linkFrom = null; renderTopology($('#main')); };
   $('#tbLayout').onclick = () => rearrange();
+  bindFind();
   $('#tbView').onchange = e => switchLayout(e.target.value);
   if ($('#tbKeep')) $('#tbKeep').onclick = copyLayoutToFree;
   $('#tbFit').onclick = fit;
   $('#tbCols').onclick = e => columnsMenu(e.target);
   if ($('#tbCollectAll')) $('#tbCollectAll').onclick = () => collectAll();
-  if ($('#tbPing')) $('#tbPing').onclick = () => pingSite(true);
   $('#tbSelect').onclick = () => { ui.selMode = !ui.selMode; $('#tbSelect').classList.toggle('on', ui.selMode); $('#svg').style.cursor = ui.selMode ? 'crosshair' : ''; };
   $('#tbColor').onchange = e => { ui.colorBy = e.target.value; P.settings ||= {}; P.settings.colorBy = ui.colorBy; save(); drawTopo(); };
   $('#tbPorts').onchange = e => { ui.showPorts = e.target.checked; P.settings ||= {}; P.settings.showPorts = ui.showPorts; save(); drawTopo(); };
@@ -413,7 +414,7 @@ function drawTopo() {
     const I = inst(S, id); const isRoot = R.sw?.id === S.id;
     const isSel = (sel?.type === 'sw' && sel.id === S.id) || ui.linkFrom === S.id || ui.multi.has(S.id);
     const kind = S.kind || 'switch';
-    if (apCompact(S)) { N += apNodeSvg(S, isSel); continue; }
+    if (apCompact(S)) { N += findDim(S) ? apNodeSvg(S, isSel).replace('<g class="nd"', '<g opacity=".18" class="nd"') : apNodeSvg(S, isSel); continue; }
     const W = nodeW(S); const th = TH();
     let fill = th.node;
     if (kind === 'firewall') fill = th.fw;
@@ -428,7 +429,7 @@ function drawTopo() {
     const x = S.x - W / 2, y = S.y - H / 2;
     const tag = kind === 'firewall' ? 'FIREWALL' : kind === 'router' ? 'ROUTER / GW' : S.rogue ? 'UNKNOWN' : S.data?.l3?.isL3 ? 'L3' : '';
     const tagCol = kind === 'firewall' ? '#c2566b' : kind === 'router' ? '#a07be0' : S.rogue ? '#e5574f' : '#4c9be8';
-    N += `<g class="nd" data-node="${S.id}" transform="translate(${x},${y})" style="cursor:${ui.linkMode ? 'crosshair' : 'grab'}" ${S.stub ? 'opacity=".85"' : ''}>
+    N += `<g class="nd" data-node="${S.id}" transform="translate(${x},${y})" style="cursor:${ui.linkMode ? 'crosshair' : 'grab'}" ${findDim(S) ? 'opacity=".18"' : S.stub ? 'opacity=".85"' : ''}>
       <rect class="box" width="${W}" height="${H}" rx="${kind === 'switch' ? 8 : 18}" fill="${fill}" stroke="${stroke}" stroke-width="${isSel || isRoot || S.rogue ? 2.2 : 1.2}" ${S.stub || S.rogue ? 'stroke-dasharray="5 4"' : ''}/>
       ${kind === 'switch' ? `<rect x="0" y="0" width="5" height="${H}" rx="2" fill="${VCOLOR[S.vendor || '']}"/>` : ''}
       <g transform="translate(${kind === 'switch' ? 12 : 9},14)">${deviceGlyph(kind, kind === 'switch' ? (VCOLOR[S.vendor || ''] || '#8a9aab') : null)}</g>
@@ -761,51 +762,85 @@ function ifacePanelHtml(sw) {
       ${o.flags.length ? `<tr style="background:${SEVBG[o.sev]}"><td colspan="11" style="white-space:normal;color:${o.sev === 'crit' ? '#ff9b94' : '#f2c76b'};padding-top:0">⚑ ${esc(o.flags.map(f => f.t).join(' · '))}</td></tr>` : ''}`; }).join('')}
     </table></div>`;
 }
+const IF_CAP = 200;   // interfaces drawn at once – more on request, keeps the tab fast on big sites
 function renderIfaces(pg) {
-  const rows = [];
-  for (const s of siteSw()) for (const o of ifList(s)) rows.push({ s, o });
-  const f = (ui.ifFilter || '').toLowerCase();
-  const show = rows.filter(r => (!ui.ifOnlyBad || r.o.sev) && (ui.ifAll || r.o.sev || r.o.link === 'up' || r.o.rxBytes > 0) &&
-    (!f || [r.s.hostname, r.o.port, r.o.desc, vlanRange(r.o.untagged), vlanRange(r.o.tagged)].join(' ').toLowerCase().includes(f)));
-  const cols = [
-    { k: 'h', h: 'Switch', v: r => r.s.hostname, html: r => swLink(r.s) },
-    { k: 'p', h: 'Port', v: r => r.o.port, html: r => `<span class="mono">${esc(r.o.port)}</span>` },
-    { k: 'd', h: 'Description', v: r => r.o.desc || '' },
-    { k: 'l', h: 'Link', v: r => ifRowCells(r.o).link },
-    { k: 'vu', h: 'Untagged VLAN', v: r => ifRowCells(r.o).u, html: r => vlanCell(ifRowCells(r.o).u) },
-    { k: 'vt', h: 'Tagged VLANs', v: r => ifRowCells(r.o).t, html: r => vlanCell(ifRowCells(r.o).t) },
-    { k: 'x', h: '802.1X', v: r => r.o.dot1x ? 2 : r.o.macAuth ? 1 : 0, html: r => dot1xCell(r.o) },
-    { k: 'rx', h: 'RX', v: r => r.o.rxBytes ?? -1, html: r => r.o.rxBytes != null ? fmtMB(r.o.rxBytes) : '' },
-    { k: 'tx', h: 'TX', v: r => r.o.txBytes ?? -1, html: r => r.o.txBytes != null ? fmtMB(r.o.txBytes) : '' },
-    { k: 'e', h: 'Errors in/out', v: r => (r.o.inErrors || 0) + (r.o.outErrors || 0), html: r => { const e = ifRowCells(r.o).err; return e ? `<span style="color:#ff9b94;font-weight:700">${e}</span>` : ''; } },
-    { k: 'c', h: 'CRC', v: r => r.o.crc ?? -1, html: r => crcCell(r.o) },
-    { k: 'dr', h: 'Drops rx/tx', v: r => (r.o.rxDrops || 0) + (r.o.txDrops || 0), html: r => { const d = ifRowCells(r.o).drops; return d ? `<span style="color:#f2c76b">${d}</span>` : ''; } },
-    { k: 'o', h: 'Optics Rx/Tx dBm', v: r => r.o.rxPower ?? 99, html: r => esc(ifRowCells(r.o).opt) },
-    { k: 'f', h: 'Flags', v: r => ({ crit: 0, warn: 1 }[r.o.sev] ?? (r.o.dot1x ? 2 : 3)), html: r => (r.o.flags.length ? `<span class="badge ${r.o.sev}">${r.o.sev === 'crit' ? 'RED FLAG' : 'CHECK'}</span> ${esc(r.o.flags.map(x => x.t).join('; '))}` : '') + (r.o.dot1x ? ` <span class="flag ok">⚑ 802.1X enabled</span>` : '') },
-  ];
   ui.sort.ifs ||= { k: 'f', dir: 1 };
-  const nBad = rows.filter(r => r.o.sev).length, nCrit = rows.filter(r => r.o.sev === 'crit').length;
+  const f = (ui.ifFilter || '').toLowerCase();
+  const keep = (s, o) => (!ui.ifOnlyBad || o.sev) && (ui.ifAll || o.sev || o.link === 'up' || o.rxBytes > 0) &&
+    (!f || [s.hostname, s.ip, o.port, o.desc, vlanRange(o.untagged), vlanRange(o.tagged)].join(' ').toLowerCase().includes(f));
+  const groups = []; let total = 0, nBad = 0, nCrit = 0, nUp = 0, nX = 0;
+  for (const s of siteSw()) {
+    const all = ifList(s); if (!all.length) continue;
+    total += all.length;
+    for (const o of all) { if (o.sev) nBad++; if (o.sev === 'crit') nCrit++; if (o.link === 'up') nUp++; if (o.dot1x) nX++; }
+    const show = all.filter(o => keep(s, o));
+    if (show.length || (!f && !ui.ifOnlyBad)) groups.push({ s, all, show, crit: show.filter(o => o.sev === 'crit').length, bad: show.filter(o => o.sev).length });
+  }
+  groups.sort((a, b) => b.crit - a.crit || b.bad - a.bad || a.s.hostname.localeCompare(b.s.hostname));
+  ui.ifOpen ||= {}; ui.ifMore ||= {};
+  const autoOpen = !!f || ui.ifOnlyBad;   // searching / "only problems": open the switches that match
+  const shown = groups.reduce((a, g) => a + g.show.length, 0);
   pg.innerHTML = `<h2>Interfaces · ${esc(site().name)}</h2>
-    <p class="lead">Status, VLANs, 802.1X, traffic and error counters for every collected port. Counters are since boot or last clear. Red flag = an engineer should look at it now (CRC/errors above 100, half duplex, late collisions, very low optical power, >1 % drops); Check = small numbers worth watching.</p>
+    <p class="lead">Status, VLANs, 802.1X, traffic and error counters per switch – open a switch to see its interfaces. Counters are since boot or last clear. Red flag = an engineer should look at it now (CRC/errors above 100, half duplex, late collisions, very low optical power, >1 % drops); Check = small numbers worth watching.</p>
     <div class="kpis"><div class="kpi"><div class="l">Red flags</div><div class="v" style="color:${nCrit ? 'var(--red)' : 'inherit'}">${nCrit}</div></div><div class="kpi"><div class="l">To check</div><div class="v">${nBad - nCrit}</div></div>
-      <div class="kpi"><div class="l">Ports up</div><div class="v">${rows.filter(r => r.o.link === 'up').length}</div></div><div class="kpi"><div class="l">802.1X ports</div><div class="v">${rows.filter(r => r.o.dot1x).length}</div></div></div>
-    <div class="row" style="margin-bottom:10px"><input type="text" id="ifFilter" placeholder="Filter switch, port, description, VLAN…" value="${esc(ui.ifFilter || '')}" style="width:300px">
+      <div class="kpi"><div class="l">Ports up</div><div class="v">${nUp}</div></div><div class="kpi"><div class="l">802.1X ports</div><div class="v">${nX}</div></div></div>
+    <div class="row" style="margin-bottom:10px"><input type="search" id="ifFilter" placeholder="Filter switch, IP, port, description, VLAN…" value="${esc(ui.ifFilter || '')}" style="width:300px">
       <label class="chk"><input type="checkbox" id="ifOnlyBad" ${ui.ifOnlyBad ? 'checked' : ''}>Only interfaces that need attention</label>
       <label class="chk"><input type="checkbox" id="ifAll" ${ui.ifAll ? 'checked' : ''}>Include ports that are down</label>
-      <button class="btn sm" id="ifCsv" style="margin-left:auto">Export CSV</button><span class="muted">${show.length} of ${rows.length}</span></div>
-    ${tableHtml('ifs', cols, show).replace(/<tr><td>/g, '<tr><td>')}`;
-  // colour rows
-  const sorted = sortRows('ifs', show, cols);
-  $$('table[data-tkey="ifs"] tbody tr', pg).forEach((tr, i) => { const r = sorted[i]; if (r?.o.sev) tr.style.background = SEVBG[r.o.sev]; });
-  bindSort(pg, () => renderIfaces(pg)); bindGoto(pg);
-  $$('.clip', pg).forEach(c => { if (c.scrollHeight <= c.clientHeight + 2) c.classList.add('fits'); c.onclick = () => c.classList.toggle('open'); });
-  $('#ifFilter').oninput = e => { ui.ifFilter = e.target.value; renderIfaces(pg); const el = $('#ifFilter'); el.focus(); el.setSelectionRange(el.value.length, el.value.length); };
-  $('#ifOnlyBad').onchange = e => { ui.ifOnlyBad = e.target.checked; renderIfaces(pg); };
+      <button class="btn sm" id="ifOpenBad" style="margin-left:auto">Open switches with problems</button><button class="btn sm" id="ifCloseAll">Close all</button>
+      <button class="btn sm" id="ifCsv">Export CSV (all)</button><span class="muted">${shown} of ${total} interfaces · ${groups.length} switch(es)</span></div>
+    <div id="ifGroups">${groups.map(g => {
+      const open = ui.ifOpen[g.s.id] ?? (autoOpen && g.show.length > 0);
+      const up = g.all.filter(o => o.link === 'up').length;
+      return `<details class="igrp" data-ifg="${g.s.id}" ${open ? 'open' : ''}><summary>
+        <svg width="22" height="18" viewBox="0 0 28 28">${nodeIcon(g.s.kind || 'switch', VCOLOR[g.s.vendor || ''])}</svg>
+        <a href="#" data-goto="${g.s.id}" title="Show in the drawing">${esc(g.s.hostname)}</a><span class="muted" style="font-weight:400;font-size:12px">${esc(g.s.ip || '')}${modelName(g.s) ? ' · ' + esc(modelName(g.s)) : ''} · ${up}/${g.all.length} up${f || ui.ifOnlyBad ? ` · ${g.show.length} match` : ''}</span>
+        <span class="cnt">${g.crit ? `<span class="badge crit">${g.crit} red flag</span>` : ''}${g.bad - g.crit ? `<span class="badge warn">${g.bad - g.crit} check</span>` : ''}${g.show.filter(o => o.dot1x).length ? `<span class="badge ok">${g.show.filter(o => o.dot1x).length} 802.1X</span>` : ''}</span></summary>
+        <div class="ibody" data-ifbody="${g.s.id}"></div></details>`; }).join('') || '<p class="muted">No interfaces match.</p>'}</div>`;
+  // tables are only built for open switches, and at most IF_CAP rows in total until "show more"
+  let budget = IF_CAP;
+  const fill = (g, body) => {
+    const cap = ui.ifMore[g.s.id] ? g.show.length : Math.max(25, Math.min(g.show.length, budget));
+    const rows = sortRows('ifs', g.show.map(o => ({ s: g.s, o })), IF_COLS).slice(0, cap);
+    budget = Math.max(0, budget - rows.length);
+    body.innerHTML = (g.show.length ? tableHtml('ifs', IF_COLS, rows) : '<p class="muted" style="margin:6px 0">No interfaces with the current filter.</p>') +
+      (rows.length < g.show.length ? `<div class="row" style="margin:6px 0"><span class="muted">${rows.length} of ${g.show.length} shown.</span><button class="btn sm" data-ifmore="${g.s.id}">Show all ${g.show.length}</button></div>` : '');
+    $$('table tbody tr', body).forEach((tr, i) => { const r = rows[i]; if (r?.o.sev) tr.style.background = SEVBG[r.o.sev]; });
+    $$('.clip', body).forEach(c => { if (c.scrollHeight <= c.clientHeight + 2) c.classList.add('fits'); c.onclick = () => c.classList.toggle('open'); });
+    bindSort(body, () => renderIfaces(pg));
+    $$('[data-ifmore]', body).forEach(b => b.onclick = () => { ui.ifMore[g.s.id] = true; fill(g, body); });
+  };
+  for (const g of groups) {
+    const d = $(`details[data-ifg="${g.s.id}"]`, pg), body = $('.ibody', d);
+    if (d.open) fill(g, body);
+    d.ontoggle = () => { ui.ifOpen[g.s.id] = d.open; if (d.open && !body.innerHTML) { budget = IF_CAP; fill(g, body); } else if (!d.open) body.innerHTML = ''; };
+  }
+  bindGoto(pg);
+  $('#ifFilter').oninput = e => { ui.ifFilter = e.target.value; ui.ifOpen = {}; clearTimeout(ui.ifT); ui.ifT = setTimeout(() => { renderIfaces(pg); const el = $('#ifFilter'); el.focus(); el.setSelectionRange(el.value.length, el.value.length); }, 200); };
+  $('#ifOnlyBad').onchange = e => { ui.ifOnlyBad = e.target.checked; ui.ifOpen = {}; renderIfaces(pg); };
   $('#ifAll').onchange = e => { ui.ifAll = e.target.checked; renderIfaces(pg); };
-  $('#ifCsv').onclick = () => download(`${safeName(site().name)}-interfaces.csv`, 'switch,port,description,link,speed,duplex,untagged,tagged,dot1x,mac_auth,rx_mb,tx_mb,in_errors,out_errors,crc,rx_drops,tx_drops,rx_dbm,tx_dbm,severity,flags\r\n' +
-    rows.map(({ s, o }) => [s.hostname, o.port, o.desc, o.link, o.speed, o.duplex, vlanRange(o.untagged), vlanRange(o.tagged), o.dot1x ? 'yes' : 'no', o.macAuth ? 'yes' : 'no', o.rxBytes != null ? (o.rxBytes / 1048576).toFixed(1) : '', o.txBytes != null ? (o.txBytes / 1048576).toFixed(1) : '',
-      o.inErrors, o.outErrors, o.crc, o.rxDrops, o.txDrops, o.rxPower, o.txPower, o.sev, o.flags.map(f => f.t).join('; ')].map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n'), 'text/csv');
+  $('#ifOpenBad').onclick = () => { ui.ifOpen = Object.fromEntries(groups.map(g => [g.s.id, g.bad > 0])); renderIfaces(pg); };
+  $('#ifCloseAll').onclick = () => { ui.ifOpen = Object.fromEntries(groups.map(g => [g.s.id, false])); ui.ifMore = {}; renderIfaces(pg); };
+  $('#ifCsv').onclick = () => { const rows = []; for (const s of siteSw()) for (const o of ifList(s)) rows.push({ s, o });
+    download(`${safeName(site().name)}-interfaces.csv`, 'switch,ip,port,description,link,speed,duplex,untagged,tagged,dot1x,mac_auth,rx_mb,tx_mb,in_errors,out_errors,crc,rx_drops,tx_drops,rx_dbm,tx_dbm,severity,flags\r\n' +
+    rows.map(({ s, o }) => [s.hostname, s.ip, o.port, o.desc, o.link, o.speed, o.duplex, vlanRange(o.untagged), vlanRange(o.tagged), o.dot1x ? 'yes' : 'no', o.macAuth ? 'yes' : 'no', o.rxBytes != null ? (o.rxBytes / 1048576).toFixed(1) : '', o.txBytes != null ? (o.txBytes / 1048576).toFixed(1) : '',
+      o.inErrors, o.outErrors, o.crc, o.rxDrops, o.txDrops, o.rxPower, o.txPower, o.sev, o.flags.map(f => f.t).join('; ')].map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n'), 'text/csv'); };
 }
+const IF_COLS = [
+  { k: 'p', h: 'Port', v: r => r.o.port, sv: r => String(r.o.port).replace(/\d+/g, d => d.padStart(4, '0')), html: r => `<span class="mono">${esc(r.o.port)}</span>` },
+  { k: 'd', h: 'Description', v: r => r.o.desc || '' },
+  { k: 'l', h: 'Link', v: r => ifRowCells(r.o).link },
+  { k: 'vu', h: 'Untagged VLAN', v: r => ifRowCells(r.o).u, html: r => vlanCell(ifRowCells(r.o).u) },
+  { k: 'vt', h: 'Tagged VLANs', v: r => ifRowCells(r.o).t, html: r => vlanCell(ifRowCells(r.o).t) },
+  { k: 'x', h: '802.1X', v: r => r.o.dot1x ? 2 : r.o.macAuth ? 1 : 0, html: r => dot1xCell(r.o) },
+  { k: 'rx', h: 'RX', v: r => r.o.rxBytes ?? -1, html: r => r.o.rxBytes != null ? fmtMB(r.o.rxBytes) : '' },
+  { k: 'tx', h: 'TX', v: r => r.o.txBytes ?? -1, html: r => r.o.txBytes != null ? fmtMB(r.o.txBytes) : '' },
+  { k: 'e', h: 'Errors in/out', v: r => (r.o.inErrors || 0) + (r.o.outErrors || 0), html: r => { const e = ifRowCells(r.o).err; return e ? `<span style="color:#ff9b94;font-weight:700">${e}</span>` : ''; } },
+  { k: 'c', h: 'CRC', v: r => r.o.crc ?? -1, html: r => crcCell(r.o) },
+  { k: 'dr', h: 'Drops rx/tx', v: r => (r.o.rxDrops || 0) + (r.o.txDrops || 0), html: r => { const d = ifRowCells(r.o).drops; return d ? `<span style="color:#f2c76b">${d}</span>` : ''; } },
+  { k: 'o', h: 'Optics Rx/Tx dBm', v: r => r.o.rxPower ?? 99, html: r => esc(ifRowCells(r.o).opt) },
+  { k: 'f', h: 'Flags', v: r => ({ crit: 0, warn: 1 }[r.o.sev] ?? (r.o.dot1x ? 2 : 3)), html: r => (r.o.flags.length ? `<span class="badge ${r.o.sev}">${r.o.sev === 'crit' ? 'RED FLAG' : 'CHECK'}</span> ${esc(r.o.flags.map(x => x.t).join('; '))}` : '') + (r.o.dot1x ? ` <span class="flag ok">⚑ 802.1X enabled</span>` : '') },
+];
 
 function columnsMenu(btn) {
   hideCtx();
