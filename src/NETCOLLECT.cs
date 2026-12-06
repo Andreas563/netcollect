@@ -35,15 +35,15 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyTitle("NETCOLLECT")]
 [assembly: System.Reflection.AssemblyProduct("NETCOLLECT")]
 [assembly: System.Reflection.AssemblyDescription("Read-only network collector and topology viewer")]
-[assembly: System.Reflection.AssemblyVersion("3.2.2.0")]
-[assembly: System.Reflection.AssemblyFileVersion("3.2.2.0")]
+[assembly: System.Reflection.AssemblyVersion("3.2.3.0")]
+[assembly: System.Reflection.AssemblyFileVersion("3.2.3.0")]
 
 namespace NetCollect
 {
     // ------------------------------------------------------------------ application / tray
     static class App
     {
-        public const string Version = "3.2.2";
+        public const string Version = "3.2.3";
         public static string ProgramDir, DataDir, Token, SshPath, SshVersion = "";
         public static int Port;
         public static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
@@ -74,10 +74,17 @@ namespace NetCollect
             Mutex mutex = new Mutex(true, "Local\\NETCOLLECT-App-v3", out created);
             if (!created)
             {
-                try { Port = int.Parse(File.ReadAllText(portFile).Trim()); OpenUi(); }
-                catch { MessageBox.Show("NETCOLLECT is already running - use the icon in the taskbar notification area.", "NETCOLLECT"); }
-                return;
+                // already running: ask that copy to open its window, then leave quietly
+                if (SignalRunning()) return;
+                // the other copy does not answer (an older version or hung): replace it with this one
+                int me = Process.GetCurrentProcess().Id;
+                foreach (var p in Process.GetProcessesByName("NETCOLLECT"))
+                    if (p.Id != me) { try { Log.Info("replacing unresponsive instance pid " + p.Id); p.Kill(); p.WaitForExit(5000); } catch { } }
+                try { if (!mutex.WaitOne(5000)) return; } catch (AbandonedMutexException) { }
             }
+            // a second start signals this event; the window is then opened by this (first) copy
+            var showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
+            new Thread(delegate () { while (true) { try { showEvent.WaitOne(); OpenUi(); } catch { Thread.Sleep(1000); } } }) { IsBackground = true, Name = "show" }.Start();
 
             byte[] rnd = new byte[24];
             using (var rng = System.Security.Cryptography.RandomNumberGenerator.Create()) rng.GetBytes(rnd);
@@ -135,6 +142,31 @@ namespace NetCollect
             Directory.CreateDirectory(to);
             foreach (string f in Directory.GetFiles(from)) { try { File.Copy(f, Path.Combine(to, Path.GetFileName(f)), false); } catch { } }
             foreach (string d in Directory.GetDirectories(from)) { if (Path.GetFileName(d).Equals("edge-profile", StringComparison.OrdinalIgnoreCase)) continue; try { CopyTree(d, Path.Combine(to, Path.GetFileName(d))); } catch { } }
+        }
+
+        const string ShowEventName = "Local\\NETCOLLECT-Show-v3";
+
+        /// <summary>true when a running copy was reached and will open its window</summary>
+        static bool SignalRunning()
+        {
+            for (int i = 0; i < 10; i++)
+            {
+                try { using (var ev = EventWaitHandle.OpenExisting(ShowEventName)) { ev.Set(); return true; } }
+                catch (WaitHandleCannotBeOpenedException) { Thread.Sleep(300); }   // the other copy may still be starting
+                catch { break; }
+            }
+            // copies older than 3.2.3 have no event: open the window ourselves if their web server answers
+            try
+            {
+                int port = int.Parse(File.ReadAllText(portFile).Trim());
+                using (var c = new TcpClient())
+                {
+                    var ar = c.BeginConnect(IPAddress.Loopback, port, null, null);
+                    if (ar.AsyncWaitHandle.WaitOne(1500) && c.Connected) { c.EndConnect(ar); Port = port; OpenUi(); return true; }
+                }
+            }
+            catch { }
+            return false;
         }
 
         public static void OpenUi()

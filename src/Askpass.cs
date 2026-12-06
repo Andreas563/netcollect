@@ -5,7 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 
 [assembly: System.Reflection.AssemblyTitle("NETCOLLECT askpass")]
-[assembly: System.Reflection.AssemblyVersion("3.2.2.0")]
+[assembly: System.Reflection.AssemblyVersion("3.2.3.0")]
 
 static class Askpass
 {
