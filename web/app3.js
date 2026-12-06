@@ -160,7 +160,7 @@ function renderLldp(pg) {
 
 /* ---------- Insights ---------- */
 function renderInsights(pg) {
-  const all = analyze(); const id = curInst();
+  const all = analyze(); ALL_INS = all; const id = curInst();
   const f = ui.insFilter;
   const list = all.filter(x => f === 'all' || x.sev === f);
   const cnt = s => all.filter(x => x.sev === s).length;
@@ -169,7 +169,7 @@ function renderInsights(pg) {
   const item = (x, sw) => `<div class="ins ${x.sev}"><div class="tt"><span class="badge ${x.sev}">${SEV[x.sev]}</span>${esc(sw ? insTitle(x, sw) : x.title)}</div>
       <div class="dd">${esc(x.detail)}</div>
       ${insBody(x)}
-      ${x.fix ? `<details style="margin-top:6px"><summary class="muted" style="cursor:pointer">Suggested configuration</summary><pre>${esc(x.fix)}</pre></details>` : ''}
+      ${fixBtn(x, ALL_INS.indexOf(x))}
       ${!sw && x.who?.length ? `<div class="who">${x.who.slice(0, 30).map(i => swById(i)).filter(Boolean).map(s => `<span class="chip" data-goto="${s.id}">${esc(s.hostname)}</span>`).join('')}</div>` : ''}</div>`;
   // one group per device; findings that involve several devices are site-wide
   const groups = new Map(); const siteWide = [];

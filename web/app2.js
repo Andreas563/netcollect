@@ -395,7 +395,7 @@ function drawTopo() {
     const t = Math.min((nodeW(S) / 2) / Math.max(Math.abs(ux), 1e-6), (nodeH(S) / 2) / Math.max(Math.abs(uy), 1e-6));
     // no role letters on cables to access points and other end devices – only between switches
     const endDev = d => d && (d.kind === 'ap' || (d.kind && d.kind !== 'switch' && !d.data?.stp));
-    const r = endDev(O) || endDev(S) || !badgeOn('bPorts') && false ? '' : p?.role; const letter = r === 'Root' ? 'R' : r === 'Designated' ? 'D' : r === 'Alternate' ? 'A' : r === 'Backup' ? 'B' : '';
+    const r = endDev(O) || endDev(S) || !badgeOn('bRoles') ? '' : p?.role; const letter = r === 'Root' ? 'R' : r === 'Designated' ? 'D' : r === 'Alternate' ? 'A' : r === 'Backup' ? 'B' : '';
     if (letter) {
       const fx = S.x + ux * (t + 9), fy = S.y + uy * (t + 9);
       const fill = letter === 'R' ? '#e3a83f' : letter === 'D' ? '#2a8c81' : '#e5574f';
@@ -449,8 +449,9 @@ function drawTopo() {
   const lg = $('#legend');
   if (lg) lg.innerHTML = `<span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="#3fb6a8" stroke-width="2.5"/></svg>Forwarding</span>
     <span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="#e5574f" stroke-width="2.5" stroke-dasharray="6 4"/></svg>Blocking</span>
-    <span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="#6b7785" stroke-width="2" stroke-dasharray="3 4"/></svg>No STP data / guessed port</span>
-    <span><b style="color:#e3a83f">R</b> root port</span><span><b style="color:#3fb6a8">D</b> designated</span><span><b style="color:#e5574f">A</b> alternate</span>
+    <span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="#6b7785" stroke-width="2.2"/></svg>No STP data</span>
+    <span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="#5f6f80" stroke-width="2" stroke-dasharray="2 4"/></svg>Down</span>
+    ${badgeOn('bRoles') ? '<span><b style="color:#e3a83f">R</b> root port</span><span><b style="color:#3fb6a8">D</b> designated</span><span><b style="color:#e5574f">A</b> alternate</span>' : ''}
     <span class="dim">Instance ${esc(id)}${R.mac ? ' · root ' + esc(R.sw ? R.sw.hostname : R.mac) : ''}</span>`;
 }
 function bbox() {
@@ -603,11 +604,11 @@ function panelSwitch(el, sw) {
   const hostNE = new Set(hostPortsNotEdge(sw, id).map(p => p.key));
   if (!ui.allPorts) ports = ports.filter(p => p.state !== 'Down' && p.role !== 'Disabled');
   const maxTcn = Math.max(0, ...ports.map(p => p.tcnRx || 0));
-  const myIns = analyze().filter(x => (x.who || []).includes(sw.id) && x.sev !== 'ok');
+  ALL_INS = analyze(); const myIns = ALL_INS.filter(x => (x.who || []).includes(sw.id) && x.sev !== 'ok');
   const kindName = { switch: 'Switch', router: 'Router / gateway', firewall: 'Firewall', ap: 'Access point' }[sw.kind || 'switch'];
   const S = {};
   S.findings = myIns.length ? secHtml('findings', 'findings', 'Findings', `<span class="badge ${myIns.some(x => x.sev === 'crit') ? 'crit' : myIns.some(x => x.sev === 'warn') ? 'warn' : 'info'}">${myIns.length}</span>`,
-    myIns.map(x => `<div class="ins ${x.sev}" style="padding:7px 10px;margin-bottom:6px"><div class="tt" style="font-size:12.5px">${esc(insTitle(x, sw))}</div>${insBody(x, 5)}</div>`).join('') + `<button class="btn sm" onclick="go('insights')">Open all insights</button>`, true) : '';
+    myIns.map(x => `<div class="ins ${x.sev}" style="padding:7px 10px;margin-bottom:6px"><div class="tt" style="font-size:12.5px">${esc(insTitle(x, sw))}</div>${insBody(x, 5)}${fixBtn(x, ALL_INS.indexOf(x))}</div>`).join('') + `<button class="btn sm" onclick="go('insights')">Open all insights</button>`, true) : '';
   S.details = secHtml('details', 'details', 'Device', '', `<div class="kv">
       <div>Hostname</div><div><input type="text" data-f="hostname" value="${esc(sw.hostname)}"></div>
       <div>Mgmt IP</div><div><input type="text" data-f="ip" value="${esc(sw.ip || '')}" placeholder="needed to collect / SSH"></div>
@@ -781,7 +782,7 @@ function renderIfaces(pg) {
   const autoOpen = !!f || ui.ifOnlyBad;   // searching / "only problems": open the switches that match
   const shown = groups.reduce((a, g) => a + g.show.length, 0);
   pg.innerHTML = `<h2>Interfaces · ${esc(site().name)}</h2>
-    <p class="lead">Status, VLANs, 802.1X, traffic and error counters per switch – open a switch to see its interfaces. Counters are since boot or last clear. Red flag = an engineer should look at it now (CRC/errors above 100, half duplex, late collisions, very low optical power, >1 % drops); Check = small numbers worth watching.</p>
+    <p class="lead">Status, VLANs, 802.1X, traffic and error counters per switch – open a switch to see its interfaces. Counters are since boot or last clear. Red flag = an engineer should look at it now (10 000+ CRC or other errors, half duplex, late collisions, very low optical power, >1 % drops); Check = 1 000+ errors or other numbers worth watching. Fewer than 1 000 errors since boot are not flagged.</p>
     <div class="kpis"><div class="kpi"><div class="l">Red flags</div><div class="v" style="color:${nCrit ? 'var(--red)' : 'inherit'}">${nCrit}</div></div><div class="kpi"><div class="l">To check</div><div class="v">${nBad - nCrit}</div></div>
       <div class="kpi"><div class="l">Ports up</div><div class="v">${nUp}</div></div><div class="kpi"><div class="l">802.1X ports</div><div class="v">${nX}</div></div></div>
     <div class="row" style="margin-bottom:10px"><input type="search" id="ifFilter" placeholder="Filter switch, IP, port, description, VLAN…" value="${esc(ui.ifFilter || '')}" style="width:300px">

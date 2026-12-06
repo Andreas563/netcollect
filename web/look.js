@@ -159,7 +159,7 @@ function apNodeSvg(S, isSel) {
 }
 
 /* ---------- topology layouts: each layout keeps its own positions per site ---------- */
-const LAYOUTS = [['schematic', 'Schematic (STP tree, regions)'], ['tree', 'STP tree'], ['ltr', 'Root on the left'], ['radial', 'Radial from root'], ['layers', 'Layers by role'], ['organic', 'Organic'], ['grid', 'Grid']];
+const LAYOUTS = [['schematic', 'Schematic (STP tree, regions)'], ['tree', 'STP tree'], ['ltr', 'Root on the left'], ['radial', 'Radial from root'], ['organic', 'Organic']];
 function layoutGaps(sws) { return { gx: Math.max(225, Math.max(...sws.map(nodeW)) + 40), gy: Math.max(165, Math.max(...sws.map(nodeH)) + 100) }; }
 function computeTree(sws) {
   const pos = {}; const { depth, start } = depthMap(); const levels = {};
@@ -265,9 +265,9 @@ function computeGrid(sws) {
   list.forEach((s, i) => { pos[s.id] = { x: (i % cols) * gx, y: Math.floor(i / cols) * gy * 0.8 }; });
   return pos;
 }
-const computeLayout = (mode, sws) => ({ schematic: computeSchematic, ltr: computeLtr, tree: computeTree, radial: computeRadial, layers: computeLayers, organic: computeOrganic, grid: computeGrid })[mode]?.(sws) || {};
+const computeLayout = (mode, sws) => ({ schematic: computeSchematic, ltr: computeLtr, tree: computeTree, radial: computeRadial, organic: computeOrganic })[mode]?.(sws) || {};
 const LAYOUT_V = { organic: 2 };   // bump to recalculate a layout type after its algorithm changed
-const layoutMode = (s = site()) => { const m = s.layoutMode; return !m || m === 'free' ? 'tree' : m; };
+const layoutMode = (s = site()) => { const m = s.layoutMode; return !m || m === 'free' || m === 'grid' || m === 'layers' ? 'tree' : m; };
 function rememberLayout(s) {
   s.layouts ||= {}; if (s.layoutMode === 'free' || !s.layoutMode) s.layoutMode = 'tree'; const cur = s.layoutMode;
   s.layouts[cur] = { v: LAYOUT_V[cur] || 1, pos: Object.fromEntries(siteSw(s.id).map(d => [d.id, [d.x, d.y]])), bend: Object.fromEntries(P.links.filter(l => l.siteId === s.id && l.bend).map(l => [l.id, l.bend])) };
@@ -279,7 +279,7 @@ function switchLayout(mode) {
   const missing = !L || sws.some(d => !L.pos?.[d.id]);
   const calc = missing ? computeLayout(mode, sws) : null;
   for (const d of sws) { const p = L?.pos?.[d.id]; if (p) { d.x = p[0]; d.y = p[1]; } else if (calc?.[d.id]) { d.x = calc[d.id].x; d.y = calc[d.id].y; } }
-  if (calc && !L) resolveOverlaps(sws.filter(d => !schemHidden(d)));
+  if (calc && !L) { keepPairsTogether(sws); resolveOverlaps(sws.filter(d => !schemHidden(d))); }
   for (const l of P.links) if (l.siteId === s.id) l.bend = L?.bend?.[l.id] || null;
   save(); renderTopology($('#main')); fit();
 }
@@ -288,8 +288,8 @@ function rearrange() {
   const sws = siteSw(); const before = sws.map(d => [d.id, d.x, d.y]);
   const pos = computeLayout(mode, sws);
   for (const d of sws) if (pos[d.id]) { d.x = pos[d.id].x; d.y = pos[d.id].y; }
-  // nothing may overlap after re-arranging: devices, their text and badges
-  resolveOverlaps(sws.filter(d => !schemHidden(d)));
+  // stack pairs side by side, then nothing may overlap: devices, their text and badges
+  keepPairsTogether(sws); resolveOverlaps(sws.filter(d => !schemHidden(d)));
   for (const l of P.links) if (l.siteId === s.id) l.bend = null;
   save(); drawTopo(); fit(); updateLayoutBar();
   toast(`Re-arranged (${LAYOUTS.find(x => x[0] === mode)[1]}).`, { action: 'Undo', onAction: () => { for (const [id, x, y] of before) { const d = swById(id); if (d) { d.x = x; d.y = y; } } save(); drawTopo(); } });
@@ -357,7 +357,7 @@ function shade(hex, f) { const n = parseInt((hex || '#5f6f80').slice(1), 16); le
 /** tile icon in the style of network diagrams: switch = arrows, L3 switch = arrows in four directions, router = round, firewall = bricks */
 function tileIcon(kind, color, l3) {
   const W = ICON_W, H = ICON_H;
-  const base = kind === 'firewall' ? '#b8475e' : kind === 'router' ? '#7d5cc4' : kind === 'ap' ? '#3c82c9' : (color || '#4f6d8c');
+  const base = kind === 'firewall' ? '#b8475e' : kind === 'router' ? '#7d5cc4' : kind === 'ap' ? '#3c82c9' : '#2f5f8f';   // switches: one colour for every vendor
   const g = `<linearGradient id="tg${kind}${base.replace(/\W/g, '')}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${shade(base, 0.28)}"/><stop offset="1" stop-color="${shade(base, -0.22)}"/></linearGradient>`;
   const fill = `url(#tg${kind}${base.replace(/\W/g, '')})`, w = '#ffffff';
   const arrow = (x1, y1, x2, y2) => { const a = Math.atan2(y2 - y1, x2 - x1), h = 5; return `<path d="M${x1} ${y1}L${x2} ${y2}" stroke="${w}" stroke-width="2.2" stroke-linecap="round"/><path d="M${x2} ${y2}L${x2 - h * Math.cos(a - 0.55)} ${y2 - h * Math.sin(a - 0.55)}L${x2 - h * Math.cos(a + 0.55)} ${y2 - h * Math.sin(a + 0.55)}Z" fill="${w}"/>`; };
@@ -366,16 +366,20 @@ function tileIcon(kind, color, l3) {
   else if (kind === 'firewall') { body = `<rect x="2" y="1" width="${W - 4}" height="${H - 2}" rx="4" fill="${fill}" stroke="${shade(base, -0.4)}"/>`; inner = `<path d="M2 ${H / 3}H${W - 2}M2 ${2 * H / 3}H${W - 2}M${W / 3} 1V${H / 3}M${2 * W / 3} 1V${H / 3}M${W / 6} ${H / 3}V${2 * H / 3}M${W / 2} ${H / 3}V${2 * H / 3}M${5 * W / 6} ${H / 3}V${2 * H / 3}M${W / 3} ${2 * H / 3}V${H - 1}M${2 * W / 3} ${2 * H / 3}V${H - 1}" stroke="${w}" stroke-opacity=".75" stroke-width="1.6"/>`; }
   else if (kind === 'ap') { body = `<rect x="6" y="1" width="${W - 12}" height="${H - 2}" rx="${H / 2}" fill="${fill}" stroke="${shade(base, -0.4)}"/>`; inner = `<circle cx="${W / 2}" cy="${H - 11}" r="2.6" fill="${w}"/><path d="M${W / 2 - 6} ${H - 16}a8 8 0 0 1 12 0M${W / 2 - 11} ${H - 21}a15 15 0 0 1 22 0" stroke="${w}" stroke-width="2.2" fill="none" stroke-linecap="round"/>`; }
   else {
-    body = `<rect x="1" y="1" width="${W - 2}" height="${H - 2}" rx="5" fill="${fill}" stroke="${shade(base, -0.4)}"/><path d="M4 4H${W - 4}" stroke="${w}" stroke-opacity=".22" stroke-width="1.5"/>`;
-    inner = l3 ? arrow(W / 2 - 3, H / 2 - 3, W / 2 - 14, H / 2 - 12) + arrow(W / 2 + 3, H / 2 + 3, W / 2 + 14, H / 2 + 12) + arrow(W / 2 + 14, H / 2 - 12, W / 2 + 3, H / 2 - 3) + arrow(W / 2 - 14, H / 2 + 12, W / 2 - 3, H / 2 + 3)
-      : arrow(13, 13, W - 13, 13) + arrow(W - 13, H - 13, 13, H - 13);
+    // switch: front view of a 1U switch - two rows of ports, status LEDs and an uplink block (same for every vendor)
+    body = `<rect x="1" y="5" width="${W - 2}" height="${H - 10}" rx="4" fill="${fill}" stroke="#1c3550"/><path d="M4 8H${W - 4}" stroke="#ffffff" stroke-opacity=".25" stroke-width="1.2"/>`;
+    let ports = '';
+    for (let r = 0; r < 2; r++) for (let c = 0; c < 6; c++) ports += `<rect x="${12 + c * 5.6}" y="${12 + r * 7}" width="4.2" height="4.6" rx=".8" fill="#0d1a27" stroke="#ffffff" stroke-opacity=".55" stroke-width=".6"/>`;
+    ports += `<rect x="${W - 13}" y="12" width="8" height="11.6" rx="1.2" fill="#0d1a27" stroke="#9fd0ff" stroke-width=".8"/>`;
+    inner = `<circle cx="6.5" cy="14" r="1.6" fill="#3fcf8e"/><circle cx="6.5" cy="20" r="1.6" fill="#3fcf8e" opacity=".7"/>${ports}${l3 ? `<text x="${W / 2}" y="${H - 1.5}" text-anchor="middle" font-size="7" font-weight="800" fill="#9fd0ff">L3</text>` : ''}`;
   }
   return { defs: g, svg: body + inner };
 }
 function nodeBadge(x, y, text, bg, title) { const w = text.length * 6.6 + 12; return `<g transform="translate(${x},${y})"><rect width="${w}" height="17" rx="8.5" fill="${bg}"/><text x="${w / 2}" y="12.5" text-anchor="middle" font-size="10" font-weight="800" fill="#0e1318">${esc(text)}</text>${title ? `<title>${esc(title)}</title>` : ''}</g>`; }
 /* which badges are shown – Columns ▾ › Badges */
-const BADGES = [['bTags', 'Type tags (STACK, L3, FIREWALL …)'], ['bCustom', 'Your own tags'], ['bRoot', 'ROOT'], ['bTc', 'Topology-change count'], ['bIf', 'Interface warnings ⚠'], ['bClock', 'Clock warning ⏱'], ['bPing', 'Ping dot'], ['bPorts', 'Port numbers on cables']];
-const badgeOn = k => setting('badges', {})[k] !== false;
+const BADGES = [['bTags', 'Type tags (STACK, L3, FIREWALL …)'], ['bCustom', 'Your own tags'], ['bRoot', 'ROOT'], ['bTc', 'Topology-change count'], ['bIf', 'Interface warnings ⚠'], ['bClock', 'Clock warning ⏱'], ['bPing', 'Ping dot'], ['bPorts', 'Port numbers on cables'], ['bRoles', 'STP role letters on cables (R, D, A)'], ['bSchemPorts', 'Uplink ports in Schematic (49 → port 10)']];
+const BADGE_OFF = new Set(['bRoles', 'bSchemPorts']);   // hidden until ticked
+const badgeOn = k => { const v = setting('badges', {})[k]; return v === undefined ? !BADGE_OFF.has(k) : v !== false; };
 const TAG_COLORS = [['#4fb3e8', 'Blue'], ['#3fcf8e', 'Green'], ['#e3a83f', 'Orange'], ['#e5574f', 'Red'], ['#b79cf0', 'Purple'], ['#e5739f', 'Pink'], ['#c9d1da', 'Grey']];
 /** badges next to the icon: stack, type, custom tags */
 function nodeTags(S) {
@@ -394,7 +398,7 @@ function tagsWidth(S) { return nodeTags(S).reduce((a, [t]) => a + tagW(t) + 4, 0
 /** stack drawn as several 1U switches on top of each other */
 function stackIcon(n, color) {
   const W = ICON_W, rows = Math.min(n, 4), h = 10, gap = 2, total = rows * h + (rows - 1) * gap, y0 = (ICON_H - total) / 2 - 2;
-  const base = color || '#4f6d8c'; let o = '';
+  const base = '#2f5f8f'; let o = '';
   for (let i = 0; i < rows; i++) {
     const y = y0 + i * (h + gap);
     o += `<rect x="1" y="${y}" width="${W - 2}" height="${h}" rx="2" fill="${shade(base, 0.12 - i * 0.06)}" stroke="#4fb3e8" stroke-width="1.2"/>`;
@@ -411,7 +415,7 @@ function nodeSvg(S, o) {
   const lines = nodeLines(S, I);
   const x = S.x - W / 2, y = S.y - H / 2, ix = (W - ICON_W) / 2;
   const st = S.data?.stack, mc = S.data?.mclag;
-  const vcol = kind === 'switch' ? VCOLOR[S.vendor || ''] : null;
+  const vcol = null;   // no vendor colours on device icons
   const ic = tileIcon(kind, vcol, !!S.data?.l3?.isL3);
   const iconSvg = st && kind === 'switch' ? stackIcon(st.count, vcol) : ic.svg;
   const right = [];
@@ -559,24 +563,49 @@ document.addEventListener('contextmenu', e => {
 });
 
 
+/* ---------- MC-LAG / VSX pairs stay side by side ---------- */
+function keepPairsTogether(list) {
+  const done = new Set();
+  for (const S of list) {
+    if (done.has(S.id) || !S.data?.mclag) continue;
+    const Pp = mcPeer(S); if (!Pp || !list.includes(Pp)) continue;
+    done.add(S.id); done.add(Pp.id);
+    const [a, b] = [S, Pp].sort((x, y) => (x.data.mclag.role === 'primary' ? -1 : y.data.mclag.role === 'primary' ? 1 : x.hostname.localeCompare(y.hostname)));
+    if (schemOn()) { b.x = a.x; b.y = a.y + SCHEM_H + 14; }
+    else { const cx = (a.x + b.x) / 2, cy = Math.min(a.y, b.y), gap = (nodeW(a) + nodeW(b)) / 2 + 50; a.x = Math.round(cx - gap / 2); b.x = Math.round(cx + gap / 2); a.y = b.y = cy; }
+  }
+}
+
 /* ---------- nothing overlaps after re-arranging ---------- */
 function resolveOverlaps(list, pad = schemOn() ? 6 : 26) {
-  const B = list.map(s => ({ s, w: nodeW(s) + pad + (apCompact(s) ? 30 : 0), h: nodeH(s) + pad + (apCompact(s) ? apLabelLines(s).length * 13 : 0) }));
+  // stack pairs move as one block so they stay side by side
+  const groups = [], used = new Set();
+  for (const S of list) {
+    if (used.has(S.id)) continue; used.add(S.id);
+    const pe = S.data?.mclag ? mcPeer(S) : null;
+    if (pe && list.includes(pe) && !used.has(pe.id)) { used.add(pe.id); groups.push([S, pe]); } else groups.push([S]);
+  }
+  const ext = s => ({ w: nodeW(s) + (apCompact(s) ? 30 : 0), h: nodeH(s) + (apCompact(s) ? apLabelLines(s).length * 13 : 0) });
+  const B = groups.map(m => {
+    const x0 = Math.min(...m.map(s => s.x - ext(s).w / 2)), x1 = Math.max(...m.map(s => s.x + ext(s).w / 2));
+    const y0 = Math.min(...m.map(s => s.y - ext(s).h / 2)), y1 = Math.max(...m.map(s => s.y + ext(s).h / 2));
+    return { m, x: (x0 + x1) / 2, y: (y0 + y1) / 2, w: x1 - x0 + pad, h: y1 - y0 + pad, dx: 0, dy: 0 };
+  });
   for (let it = 0; it < 400; it++) {
     let moved = false;
-    B.sort((a, b) => a.s.x - b.s.x);
+    B.sort((a, b) => a.x - b.x);
     for (let i = 0; i < B.length; i++) for (let j = i + 1; j < B.length; j++) {
-      const a = B[i], b = B[j]; const dx = b.s.x - a.s.x, ox = (a.w + b.w) / 2 - Math.abs(dx);
+      const a = B[i], b = B[j]; const dx = b.x - a.x, ox = (a.w + b.w) / 2 - Math.abs(dx);
       if (ox <= 0) break;
-      const dy = b.s.y - a.s.y, oy = (a.h + b.h) / 2 - Math.abs(dy);
+      const dy = b.y - a.y, oy = (a.h + b.h) / 2 - Math.abs(dy);
       if (oy <= 0) continue;
-      if (ox < oy) { const m = ox / 2 + 1, sg = dx >= 0 ? 1 : -1; a.s.x -= sg * m; b.s.x += sg * m; }
-      else { const m = oy / 2 + 1, sg = dy >= 0 ? 1 : -1; a.s.y -= sg * m; b.s.y += sg * m; }
+      if (ox < oy) { const m = ox / 2 + 1, sg = dx >= 0 ? 1 : -1; a.x -= sg * m; b.x += sg * m; a.dx -= sg * m; b.dx += sg * m; }
+      else { const m = oy / 2 + 1, sg = dy >= 0 ? 1 : -1; a.y -= sg * m; b.y += sg * m; a.dy -= sg * m; b.dy += sg * m; }
       moved = true;
     }
     if (!moved) break;
   }
-  for (const b of B) { b.s.x = Math.round(b.s.x); b.s.y = Math.round(b.s.y); }
+  for (const b of B) for (const s of b.m) { s.x = Math.round(s.x + b.dx); s.y = Math.round(s.y + b.dy); }
 }
 
 /* ---------- your own tags ---------- */
@@ -614,10 +643,13 @@ const SCHEM_H = 30;
 function schemSub(S) { return S.data?.location || (S.role && S.role !== 'other' ? S.role : '') || S.ip || (S.kind && S.kind !== 'switch' ? S.kind : ''); }
 /** parent of every device in the active STP tree: the neighbour on its root port, otherwise the first hop towards the root */
 function stpTree(sws) {
-  const id = curInst(); const parent = {}, ports = {};
-  const { start } = depthMap();
+  // the tree is built from the main instance (CIST / MST0) so cables to the cores look the same in every instance;
+  // the selected instance only decides which ports are shown as blocked
+  const all = siteInstances(); const id = all.includes('MST0') ? 'MST0' : all.includes('CST') ? 'CST' : curInst();
+  const parent = {}, ports = {};
+  const { start } = depthMap(site().id, id);
   for (const S of sws) {
-    const I = inst(S, id); const rp = I?.rootPort; if (!rp || !I || isRootSw(S, id)) continue;
+    const I = inst(S, id) || inst(S); const rp = I?.rootPort; if (!rp || !I || isRootSw(S, id)) continue;
     const l = siteLinks().find(l => (l.a.sw === S.id && samePort(l.a.port, rp)) || (l.b.sw === S.id && samePort(l.b.port, rp)));
     if (!l) continue;
     const me = l.a.sw === S.id ? l.a : l.b, other = l.a.sw === S.id ? l.b : l.a;
@@ -639,7 +671,7 @@ function computeSchematic(sws) {
   const vis = sws.filter(s => s.kind !== 'ap');
   const { parent, root } = stpTree(vis);
   // MC-LAG / VSX peers of a root sit next to it in the first column (their link is the ISL, not a branch)
-  for (const s of vis) { const p = parent[s.id]; if (p && mcPeer(s)?.id === p && !parent[p]) delete parent[s.id]; }
+  for (const s of vis) { const p = parent[s.id]; if (p && mcPeer(s)?.id === p) { if (parent[p]) parent[s.id] = parent[p]; else delete parent[s.id]; } }
   const kids = {}; for (const [c, p] of Object.entries(parent)) (kids[p] ||= []).push(c);
   const byId = Object.fromEntries(vis.map(s => [s.id, s]));
   let roots = vis.filter(s => !parent[s.id]).sort((a, b) => (a === root ? -1 : b === root ? 1 : (kids[b.id]?.length || 0) - (kids[a.id]?.length || 0) || a.hostname.localeCompare(b.hostname)));
@@ -649,7 +681,8 @@ function computeSchematic(sws) {
   const pos = {}; let row = 0;
   const place = (id, depth, seen) => {
     if (seen.has(id)) return; seen.add(id);
-    const ch = (kids[id] || []).map(k => byId[k]).filter(Boolean).sort((a, b) => (kids[b.id]?.length ? 1 : 0) - (kids[a.id]?.length ? 1 : 0) || a.hostname.localeCompare(b.hostname));
+    let ch = (kids[id] || []).map(k => byId[k]).filter(Boolean).sort((a, b) => (kids[b.id]?.length ? 1 : 0) - (kids[a.id]?.length ? 1 : 0) || a.hostname.localeCompare(b.hostname));
+    { const o = []; for (const c of ch) { if (o.includes(c)) continue; o.push(c); const pe = mcPeer(c); if (pe && ch.includes(pe) && !o.includes(pe)) o.push(pe); } ch = o; }
     pos[id] = { x: depth * colW, y: row * rowH };
     if (!ch.length) { row++; return; }
     for (const c of ch) place(c.id, depth + 1, seen);
@@ -665,7 +698,7 @@ function drawSchematic() {
   const sws = siteSw().filter(x => !schemHidden(x));
   const RC = regionColors();
   const { parent, ports } = stpTree(sws);
-  for (const x of sws) { const p = parent[x.id]; if (p && mcPeer(x)?.id === p && !parent[p]) { delete parent[x.id]; delete ports[x.id]; } }
+  for (const x of sws) { const p = parent[x.id]; if (p && mcPeer(x)?.id === p) { if (parent[p]) { parent[x.id] = parent[p]; const l = siteLinks().find(l => (l.a.sw === x.id && l.b.sw === parent[p]) || (l.b.sw === x.id && l.a.sw === parent[p])); ports[x.id] = l ? { link: l.id, mine: l.a.sw === x.id ? l.a.port : l.b.port, theirs: l.a.sw === x.id ? l.b.port : l.a.port } : { link: null }; } else { delete parent[x.id]; delete ports[x.id]; } } }
   const treeLinks = new Set(Object.values(ports).map(p => p.link));
   let L = '', E = '', N = '';
   const box = S => ({ l: S.x - schemW(S) / 2, r: S.x + schemW(S) / 2, t: S.y - SCHEM_H / 2, b: S.y + SCHEM_H / 2 });
@@ -675,10 +708,10 @@ function drawSchematic() {
     const a = box(Pp), b = box(C);
     const xm = b.l - 16 > a.r ? b.l - 16 : (a.r + b.l) / 2;
     const col = C.data ? RC[regionKey(C)] : '#6b7785';
-    const pi = ports[c]; const isSel = sel?.type === 'link' && sel.id === pi.link;
+    const pi = ports[c] || {}; const isSel = sel?.type === 'link' && sel.id === pi.link;
     const d = b.l > a.r ? `M${a.r} ${Pp.y}H${xm}V${C.y}H${b.l}` : `M${Pp.x} ${a.b}V${(a.b + b.t) / 2}H${C.x}V${b.t}`;
     L += `<g class="lkg ${isSel ? 'sel' : ''}" data-link="${pi.link}"><path d="${d}" stroke="transparent" stroke-width="10" fill="none"/><path d="${d}" stroke="${isSel ? '#ffffff' : col}" stroke-opacity="${isSel ? 1 : .8}" stroke-width="${isSel ? 2.4 : 1.6}" fill="none"/></g>`;
-    if (ui.showPorts && badgeOn('bPorts') && (pi.mine || pi.theirs) && b.l > a.r) E += `<text x="${b.l - 20}" y="${C.y - 4}" text-anchor="end" font-size="9" fill="${th.sub}" style="paint-order:stroke;stroke:${th.canvas};stroke-width:3px">${esc([pi.mine, pi.theirs].filter(Boolean).join(' → port '))}</text>`;
+    if (badgeOn('bSchemPorts') && (pi.mine || pi.theirs) && b.l > a.r) E += `<text x="${b.l - 20}" y="${C.y - 4}" text-anchor="end" font-size="9" fill="${th.sub}" style="paint-order:stroke;stroke:${th.canvas};stroke-width:3px">${esc([pi.mine, pi.theirs].filter(Boolean).join(' → port '))}</text>`;
   }
   // other cables: blocked = red dashed with ✕, others = thin grey dashed
   for (const l of siteLinks()) {
@@ -698,6 +731,17 @@ function drawSchematic() {
       L += `<g class="lkg ${isSel ? 'sel' : ''}" data-link="${l.id}"><path d="${d2}" stroke="transparent" stroke-width="10"/><path d="${d2}" stroke="#b79cf0" stroke-width="4" stroke-opacity=".9"/><path d="${d2}" stroke="${th.canvas}" stroke-width="1.4"/><title>Stack link (ISL) ${esc(A.hostname)} ↔ ${esc(B.hostname)}</title></g>`;
       E += `<text x="${x + 8}" y="${(box(top).b + box(bot).t) / 2 + 3}" font-size="9" font-weight="700" fill="#b79cf0">ISL</text>`;
       continue;
+    }
+    // second uplink into an MC-LAG pair (one LAG to both members): draw it like the first one
+    const pairUp = !blk && ((parent[A.id] && mcPeer(swById(parent[A.id]))?.id === B.id) || (parent[B.id] && mcPeer(swById(parent[B.id]))?.id === A.id));
+    if (pairUp) {
+      const C = parent[A.id] && mcPeer(swById(parent[A.id]))?.id === B.id ? A : B, Pp = C === A ? B : A;
+      const a2 = box(Pp), b2 = box(C); if (b2.l > a2.r) {
+        const xm = b2.l - 16; const d2 = `M${a2.r} ${Pp.y}H${xm}V${C.y}H${b2.l}`;
+        const col2 = C.data ? RC[regionKey(C)] : '#6b7785';
+        L += `<g class="lkg ${isSel ? 'sel' : ''}" data-link="${l.id}"><path d="${d2}" stroke="transparent" stroke-width="10" fill="none"/><path d="${d2}" stroke="${isSel ? '#ffffff' : col2}" stroke-opacity=".8" stroke-width="1.6" fill="none"/><title>MC-LAG uplink ${esc(C.hostname)} → ${esc(Pp.hostname)}</title></g>`;
+        continue;
+      }
     }
     const col = blk ? '#e5574f' : '#7d8a98';
     L += `<g class="lkg ${isSel ? 'sel' : ''}" data-link="${l.id}"><path d="${d}" stroke="transparent" stroke-width="10" fill="none"/><path d="${d}" stroke="${isSel ? '#ffffff' : col}" stroke-width="${blk ? 1.6 : 1.1}" stroke-dasharray="${blk ? '6 5' : '3 4'}" fill="none" opacity="${blk ? .95 : .6}"/>
@@ -735,3 +779,75 @@ function drawSchematic() {
 function isRootSw(S, id = curInst()) { return rootInfo(S.siteId, id).sw?.id === S.id; }
 const samePort = (a, b) => normPort(a) === normPort(b);
 function I_txt(S, id) { const I = inst(S, id); return I ? `\nRoot port: ${I.rootPort || '(root)'} · TC ${fmtN(I.tcCount)}` : ''; }
+
+
+let ALL_INS = [];
+document.addEventListener('click', e => { const b = e.target.closest('[data-fix]'); if (b) { e.preventDefault(); e.stopPropagation(); fixDialog(ALL_INS[+b.dataset.fix]); } });
+/* ---------- Suggested fix: CLI the engineer can run by hand ----------
+   NETCOLLECT never changes a switch - these commands are only shown and copied. */
+const VNAME = { cisco: 'Cisco IOS / IOS-XE', aruba: 'Aruba ProVision', arubacx: 'Aruba AOS-CX', fortinet: 'FortiSwitch' };
+function ntpCli(v, ip = '<ntp-server-ip>') {
+  return {
+    cisco: `configure terminal\n ntp server ${ip}\n clock timezone CET 1 0\n clock summer-time CEST recurring last Sun Mar 2:00 last Sun Oct 3:00\nend\nshow ntp status\nshow clock`,
+    aruba: `configure\n timesync ntp\n ntp unicast\n ntp server ${ip} iburst\n ntp enable\n time timezone 60\n time daylight-time-rule western-europe\nexit\nshow ntp status\nshow time`,
+    arubacx: `configure terminal\n ntp server ${ip} iburst\n ntp enable\n clock timezone europe/copenhagen\nexit\nshow ntp status\nshow clock`,
+    fortinet: `config system ntp\n    set ntpsync enable\n    set type custom\n    config ntpserver\n        edit 1\n            set server "${ip}"\n        next\n    end\nend`,
+  }[v] || '';
+}
+function portsList(v, ports) { return ports.join(v === 'aruba' ? ',' : ' '); }
+function suggestedFix(x) {
+  const sw = x.who?.length === 1 ? swById(x.who[0]) : null; const v = sw?.vendor || 'arubacx';
+  const t = x.title; const out = []; let m;
+  const add = (vendor, txt, note) => { if (txt) out.push({ vendor, txt, note }); };
+  if (x.fix) add(sw ? v : 'arubacx', x.fix);
+  else if (/no NTP server configured|NTP is not synchronised|clock is .* (ahead|behind)/i.test(t)) {
+    const servers = sw?.data?.time?.ntp?.servers || [];
+    add(v, ntpCli(v, servers[0] || '<ntp-server-ip>'), servers.length ? 'NTP servers are configured – check that they are reachable from the switch (VRF / management interface / ACL).' : 'Use the NTP server of your network.');
+  } else if ((m = t.match(/(\d+) port\(s\) with BPDU filter/)) && sw) {
+    const ps = Object.values(sw.data?.ports || {}).filter(p => p.bpduFilter).map(p => p.name || p.port);
+    add(v, { cisco: ps.map(p => `interface ${p}\n no spanning-tree bpdufilter enable\n spanning-tree bpduguard enable`).join('\n') + '\nend',
+      aruba: `configure\n no spanning-tree ${portsList('aruba', ps)} bpdu-filter\n spanning-tree ${portsList('aruba', ps)} bpdu-protection\nexit`,
+      arubacx: `configure terminal\n${ps.map(p => `interface ${p}\n no spanning-tree bpdu-filter\n spanning-tree bpdu-guard\n exit`).join('\n')}\nend`,
+      fortinet: ps.map(p => `config switch interface\n    edit "${p}"\n        set stp-bpdu-guard enabled\n    next\nend`).join('\n') }[v]);
+  } else if (/interface\(s\) need attention/.test(t) && sw) {
+    const rows = x.ifRows || [];
+    const look = rows.map(r => ({ cisco: `show interfaces ${r.port}\nshow interfaces ${r.port} transceiver detail`, aruba: `show interfaces ${r.port}\nshow interfaces transceivers ${r.port} detail`, arubacx: `show interface ${r.port}\nshow interface ${r.port} transceiver detail`, fortinet: `diagnose switch physical-ports summary ${r.port}` }[v])).join('\n');
+    const dup = rows.filter(r => r.flags.some(f => /duplex|late collision/i.test(f.t)));
+    let fix = '! 1. Look at the counters again - are they still increasing?\n' + look;
+    fix += `\n\n! 2. Reset the counters, wait a day, and check again (optional)\n${{ cisco: rows.map(r => `clear counters ${r.port}`).join('\n'), aruba: 'clear statistics ' + portsList('aruba', rows.map(r => r.port)), arubacx: rows.map(r => `clear interface ${r.port} statistics`).join('\n'), fortinet: '! FortiSwitch: counters reset on reboot' }[v]}`;
+    if (dup.length) fix += `\n\n! 3. Duplex problems: set both ends to auto (or the same fixed speed/duplex)\n${{ cisco: dup.map(r => `interface ${r.port}\n speed auto\n duplex auto`).join('\n'), aruba: `configure\n${dup.map(r => ` interface ${r.port} speed-duplex auto`).join('\n')}`, arubacx: dup.map(r => `interface ${r.port}\n no speed`).join('\n'), fortinet: dup.map(r => `config switch physical-port\n    edit "${r.port}"\n        set speed auto\n    next\nend`).join('\n') }[v]}`;
+    add(v, fix, 'CRC/input errors are usually physical: patch cable, wall outlet, SFP or fibre cleanliness. Replace the cable first.');
+  } else if (/High topology-change count|Recent topology change|Topology-change trail/i.test(t)) {
+    const r = sw || rootInfo().sw;
+    add(r?.vendor || v, { cisco: 'show spanning-tree detail | include ieee|occurr|from|is exec\nshow spanning-tree mst detail', aruba: 'show spanning-tree detail\nshow spanning-tree topo-change-history', arubacx: 'show spanning-tree mst detail\nshow spanning-tree summary port', fortinet: 'diagnose stp instance list' }[r?.vendor || v],
+      'Follow the port where the last change came from to the switch behind it. Host and AP ports should be edge ports (admin-edge-port / portfast) with BPDU guard.');
+  } else if (/MST region mismatch/i.test(t)) {
+    const R = rootInfo().sw, reg = R?.data?.region || {};
+    const name = reg.name || '<region-name>', rev = reg.revision ?? '<revision>';
+    add('cisco', `spanning-tree mst configuration\n name ${name}\n revision ${rev}\n instance 1 vlan <vlans>\nexit`, 'Use the same name, revision and VLAN-to-instance mapping on every switch in the region (taken from the root bridge).');
+    add('aruba', `configure\n spanning-tree config-name "${name}"\n spanning-tree config-revision ${rev}\n spanning-tree instance 1 vlan <vlans>\nexit`);
+    add('arubacx', `configure terminal\n spanning-tree config-name ${name}\n spanning-tree config-revision ${rev}\n spanning-tree instance 1 vlan <vlans>\nexit`);
+  } else if (/Mixed spanning-tree protocols/i.test(t)) {
+    add('cisco', 'spanning-tree mode mst'); add('aruba', 'configure\n spanning-tree\n spanning-tree protocol-version mstp'); add('arubacx', 'configure terminal\n spanning-tree mode mstp\n spanning-tree');
+  } else if (/no ping reply/i.test(t) && sw) {
+    add('', `! from this PC\nping ${sw.ip}\ntracert ${sw.ip}\n! on the neighbour switch\n${neighborsOf(sw.id).map(n => `! ${swById(n.other.sw)?.hostname}: show interface ${n.other.port}`).join('\n') || 'show lldp neighbors'}`, 'Check power, uplink and management VLAN. ICMP may also be blocked by an ACL.');
+  } else if (/blocking port\(s\)/i.test(t) && sw) {
+    add(v, { cisco: 'show spanning-tree blockedports\nshow spanning-tree mst detail', aruba: 'show spanning-tree detail', arubacx: 'show spanning-tree mst detail', fortinet: 'diagnose stp instance list' }[v], 'Blocking ports are normal on redundant links. Check that the blocked port is the one you expect (backup uplink).');
+  }
+  return out;
+}
+function fixDialog(x) {
+  const list = suggestedFix(x); if (!list.length) return;
+  const sw = x.who?.length === 1 ? swById(x.who[0]) : null;
+  modal({ title: 'Suggested fix', width: 760, body: `<div class="ins ${x.sev}" style="margin-top:0"><div class="tt">${esc(sw ? insTitle(x, sw) : x.title)}</div>${sw ? `<div class="muted" style="font-size:12px">${esc(sw.hostname)} · ${esc(sw.ip || '')} · ${esc(VNAME[sw.vendor] || sw.vendor || '')}</div>` : ''}</div>
+    <p class="muted" style="font-size:12.5px">⚠ NETCOLLECT never changes your switches – it only collects and pings. Review these commands, adjust the placeholders in &lt;…&gt; and run them yourself, preferably in a maintenance window.</p>
+    ${list.map((f, i) => `<div style="margin-top:10px"><div class="row" style="gap:8px;align-items:center"><b>${esc(VNAME[f.vendor] || (f.vendor ? f.vendor : 'Commands'))}</b><button class="btn sm" data-copy="${i}" style="margin-left:auto">⧉ Copy</button></div>
+      ${f.note ? `<div class="muted" style="font-size:12px;margin:4px 0">${esc(f.note)}</div>` : ''}<pre class="cli" id="fx${i}">${esc(f.txt)}</pre></div>`).join('')}`,
+    buttons: [{ label: 'Close', cls: 'primary' }] });
+  setTimeout(() => $$('[data-copy]').forEach(b => b.onclick = async () => {
+    const txt = list[+b.dataset.copy].txt;
+    try { await navigator.clipboard.writeText(txt); } catch (e) { const r = document.createRange(); r.selectNodeContents($('#fx' + b.dataset.copy)); const s2 = getSelection(); s2.removeAllRanges(); s2.addRange(r); document.execCommand('copy'); }
+    b.textContent = '✓ Copied'; setTimeout(() => b.textContent = '⧉ Copy', 1500);
+  }), 30);
+}
+const fixBtn = (x, i) => suggestedFix(x).length ? `<button class="btn sm fixbtn" data-fix="${i}">🛠 Suggested fix</button>` : '';

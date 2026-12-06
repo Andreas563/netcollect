@@ -625,9 +625,10 @@ const Parser = (() => {
   function flagIf(o) {
     const f = [];
     const up = o.link === 'up' || o.rxBytes > 0;
-    if (o.crc > 0) f.push({ sev: o.crc > 100 ? 'crit' : 'warn', t: `${o.crc.toLocaleString('en-US')} CRC/FCS errors – check cable, patch, SFP or duplex` });
-    if (o.inErrors > 0 && !(o.crc > 0 && o.inErrors === o.crc)) f.push({ sev: o.inErrors > 100 ? 'crit' : 'warn', t: `${o.inErrors.toLocaleString('en-US')} input errors` });
-    if (o.outErrors > 0) f.push({ sev: o.outErrors > 100 ? 'crit' : 'warn', t: `${o.outErrors.toLocaleString('en-US')} output errors` });
+    // CRC/FCS, input and output errors: below 1 000 since boot is normal background noise - no flag
+    if (o.crc >= 1000) f.push({ sev: o.crc >= 10000 ? 'crit' : 'warn', t: `${o.crc.toLocaleString('en-US')} CRC/FCS errors – check cable, patch, SFP or duplex` });
+    if (o.inErrors >= 1000 && !(o.crc > 0 && o.inErrors === o.crc)) f.push({ sev: o.inErrors >= 10000 ? 'crit' : 'warn', t: `${o.inErrors.toLocaleString('en-US')} input errors` });
+    if (o.outErrors >= 1000) f.push({ sev: o.outErrors >= 10000 ? 'crit' : 'warn', t: `${o.outErrors.toLocaleString('en-US')} output errors` });
     if (o.lateColl > 0) f.push({ sev: 'crit', t: `${o.lateColl} late collisions – duplex mismatch?` });
     if (o.duplex === 'half' && up) f.push({ sev: 'crit', t: 'half duplex – duplex mismatch or bad cable' });
     const drops = (o.rxDrops || 0) + (o.txDrops || 0), pk = (o.rxPkts || 0) + (o.txPkts || 0);
@@ -646,30 +647,19 @@ const Parser = (() => {
 
   // ---------------------------------------------------------------- stacking / VSF and MC-LAG / VSX
   function cfgLines(secs) { const o = []; for (const s of secs) if (/^(show running-config|show run|show)$/.test(s.cmd)) o.push(...s.lines); return o; }
+  /** a stack is only reported when one switch has interfaces of more than one member: 1/1/1 + 2/1/1, 1/24 + 2/24, Gi1/0/1 + Gi2/0/1 */
   function stackInfo(secs, vendor, out) {
-    const members = new Set(); let tech = '';
-    const cfg = cfgLines(secs);
-    for (const l of cfg) {
-      let m;
-      if ((m = l.match(/^\s*vsf member (\d+)/i))) { members.add(+m[1]); tech = 'VSF'; }
-      else if ((m = l.match(/^\s*switch (\d+) provision\b/i))) { members.add(+m[1]); tech = 'StackWise'; }
-      else if ((m = l.match(/^\s+member (\d+) (?:type|mac-address|priority)/i)) && /aruba/.test(vendor)) { members.add(+m[1]); tech ||= 'Stacking'; }
-      else if (/^\s*stackwise-virtual\b/i.test(l)) tech = 'StackWise Virtual';
+    const names = new Set([...Object.keys(out.ports || {}), ...Object.keys(out.ifs || {})]);
+    const members = new Set();
+    for (const p of names) {
+      const n = String(p).trim(); let m;
+      if ((m = n.match(/^(\d+)\/\d+\/\d+$/))) members.add(+m[1]);                       // AOS-CX VSF: 2/1/1
+      else if ((m = n.match(/^(\d+)\/[A-Z]?\d+$/i)) && vendor !== 'cisco') members.add(+m[1]);   // ProVision stacking / VSF: 2/24, 2/A1
+      else if ((m = n.match(/^[A-Za-z-]+(\d+)\/0\/\d+$/))) members.add(+m[1]);            // Cisco StackWise: Gi2/0/1
     }
-    // "show switch" (Cisco), "show vsf" (AOS-CX / ProVision), "show stacking" (ProVision)
-    for (const s of pick(secs, /^show (switch|vsf|stacking)$/)) for (const l of s.lines) {
-      const m = l.match(/^\s*\*?\s*(\d{1,2})\s+.*\b(Active|Standby|Member|Master|Conductor|Commander|Ready|Provisioned|Not Present)\b/i);
-      if (m) { members.add(+m[1]); tech ||= /switch/.test(s.cmd) ? 'StackWise' : /vsf/.test(s.cmd) ? 'VSF' : 'Stacking'; }
-    }
-    // port names of more than one member: Cisco Gi2/0/1, AOS-CX / VSF 2/1/1
-    const ports = Object.keys(out.ports || {});
-    for (const p of ports) {
-      let m;
-      if ((m = p.match(/^[A-Za-z-]*(\d+)\/0\/\d+$/)) && vendor === 'cisco') members.add(+m[1]);
-      else if ((m = p.match(/^(\d+)\/\d+\/\d+$/)) && vendor === 'arubacx') members.add(+m[1]);
-    }
-    if (members.size < 2 && !/virtual/i.test(tech)) return null;
-    return { members: [...members].sort((a, b) => a - b), count: Math.max(members.size, /virtual/i.test(tech) ? 2 : 0), tech: tech || 'Stack' };
+    if (members.size < 2) return null;
+    const tech = vendor === 'cisco' ? 'StackWise' : vendor === 'arubacx' ? 'VSF' : 'VSF / stacking';
+    return { members: [...members].sort((a, b) => a - b), count: members.size, tech };
   }
   function mclagInfo(secs, vendor) {
     const cfg = cfgLines(secs); const r = { type: '', role: '', peerIp: '', isl: '', domain: '' };
@@ -689,11 +679,14 @@ const Parser = (() => {
       if ((m = t.match(/^peer-keepalive destination\s+(\S+)/i))) r.peerIp ||= m[1];
       if (/^set mclag(-icl)? enable/i.test(t)) r.type ||= 'MC-LAG';
     }
-    for (const s of pick(secs, /^show vsx (status|brief)/)) for (const l of s.lines) {
-      let m;
-      if ((m = l.match(/^\s*(?:ISL\s+)?(?:Device )?Role\s*:?\s+(primary|secondary)/i))) r.role ||= m[1].toLowerCase();
-      if ((m = l.match(/peer\s+(?:keepalive\s+)?(?:ip|address)\s*:?\s*(\d+\.\d+\.\d+\.\d+)/i))) r.peerIp ||= m[1];
-      r.type ||= 'VSX';
+    // "show vsx status" only confirms VSX when it reports a role - on other switches it just says VSX is not configured
+    for (const s of pick(secs, /^show vsx (status|brief)/)) {
+      const txt = s.lines.join('\n'); if (/not (configured|enabled)|invalid|unknown command/i.test(txt)) continue;
+      for (const l of s.lines) {
+        let m;
+        if ((m = l.match(/^\s*(?:ISL\s+)?(?:Device )?Role\s*:?\s+(primary|secondary)/i))) { r.role ||= m[1].toLowerCase(); r.type ||= 'VSX'; }
+        if ((m = l.match(/peer\s+(?:keepalive\s+)?(?:ip|address)\s*:?\s*(\d+\.\d+\.\d+\.\d+)/i))) r.peerIp ||= m[1];
+      }
     }
     return r.type ? r : null;
   }
@@ -839,6 +832,7 @@ const Parser = (() => {
     }
     for (const [k, c] of Object.entries(out.ports)) if (!ifs[k] && !/^(vlan|lag|trk|po|loopback|mgmt)/i.test(k)) ifs[k] = { port: c.name, key: k, desc: c.desc, untagged: c.untagged, tagged: c.tagged, dot1x: c.dot1x, macAuth: c.macAuth, flags: [], sev: '' };
     out.ifs = ifs;
+    out.stack = stackInfo(secs, vendor, out);
     let routes = [];
     for (const s of pick(secs, /^(show ip route|get router info routing-table)/)) routes = routes.concat(parseRoutes(s.lines));
     if (!routes.length && cfg) routes = cfg.staticRoutes;
@@ -854,7 +848,6 @@ const Parser = (() => {
     if (tip) out.mgmtIp = tip[0];
     if (!out.stp.protocol && out.stpMode) out.stp.protocol = out.stpMode;
     out.time = clockInfo(meta, secs, vendor, cfg && cfg.ntp);
-    out.stack = stackInfo(secs, vendor, out);
     out.location = (cfg && cfg.location) || '';
     out.mclag = mclagInfo(secs, vendor);
     out.bpduTimer = cfg && cfg.stp.bpduTimer || null;
