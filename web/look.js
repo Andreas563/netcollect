@@ -1,0 +1,280 @@
+/* =====================================================================================
+   Themes (incl. fun ones), Settings page, topology layouts, compact access points
+   ===================================================================================== */
+
+/* ---------- themes ---------- */
+// css: page colours (CSS variables). svg: drawing colours. emoji: device icons replaced by an emoji. mascots: canvas decoration.
+const THEMES = {
+  midnight: { name: 'Midnight', note: 'The default – calm dark blue-grey', css: {}, svg: {} },
+  daylight: { name: 'Daylight', note: 'Light and professional', css: { '--bg': '#f3f5f8', '--panel': '#ffffff', '--panel2': '#eef1f5', '--panel3': '#e4e9ef', '--border': '#d5dce4', '--border2': '#c2ccd7', '--text': '#1d2733', '--muted': '#5c6b7a', '--dim': '#8794a2', '--accent': '#1f8f83', '--accent2': '#17736a', '--grid': '#d9dfe6' },
+    svg: { node: '#ffffff', nodeStroke: '#b7c2ce', text: '#1d2733', sub: '#56677a', sub2: '#7a8898', canvas: '#f3f5f8', pl: '#33414f', plStroke: '#f3f5f8', fw: '#fde8ec', router: '#efe9fb', ap: '#e6f1fc', root: '#fff3d6', blockedNode: '#fde9e7' } },
+  nord: { name: 'Nord', note: 'Cool arctic blues', css: { '--bg': '#2e3440', '--panel': '#3b4252', '--panel2': '#434c5e', '--panel3': '#4c566a', '--border': '#4c566a', '--border2': '#5e6a80', '--text': '#eceff4', '--muted': '#a9b3c4', '--dim': '#7b879b', '--accent': '#88c0d0', '--accent2': '#5e9fb2', '--grid': '#3b4252' },
+    svg: { node: '#3b4252', nodeStroke: '#5e6a80', text: '#eceff4', sub: '#c3cad6', sub2: '#a9b3c4', canvas: '#2e3440', plStroke: '#2e3440' } },
+  alien: { name: 'Alien invasion', fun: true, note: 'Neon green on deep space purple', css: { '--bg': '#0b0618', '--panel': '#150c2b', '--panel2': '#1d1238', '--panel3': '#271a48', '--border': '#33215c', '--border2': '#4a3283', '--text': '#e9ffe2', '--muted': '#a6d99a', '--dim': '#7aa86f', '--accent': '#39ff14', '--accent2': '#2bc40f', '--grid': '#22134a' },
+    svg: { node: '#170d33', nodeStroke: '#4a3283', text: '#e9ffe2', sub: '#9df58a', sub2: '#7aa86f', canvas: '#0b0618', plStroke: '#0b0618', pl: '#c8ffb8' },
+    emoji: { switch: '👾', router: '🛸', firewall: '👽', ap: '📡' }, mascots: ['👽', '🛸', '🪐', '✨', '🌌'], flyer: '🛸' },
+  jungle: { name: 'Jungle', fun: true, note: 'Monkeys, parrots and mango', css: { '--bg': '#0c1d12', '--panel': '#11291a', '--panel2': '#173421', '--panel3': '#1e412a', '--border': '#285536', '--border2': '#356c46', '--text': '#f1f7e8', '--muted': '#b7cf9f', '--dim': '#86a072', '--accent': '#ffb703', '--accent2': '#e09a00', '--grid': '#163019' },
+    svg: { node: '#132c1c', nodeStroke: '#356c46', text: '#f1f7e8', sub: '#cfe3b5', sub2: '#9db786', canvas: '#0c1d12', plStroke: '#0c1d12', pl: '#ffe8a8' },
+    emoji: { switch: '🐢', router: '🦉', firewall: '🦍', ap: '🦜' }, mascots: ['🐒', '🦜', '🌴', '🐍', '🍌'], flyer: '🦜' },
+  ocean: { name: 'Deep ocean', fun: true, note: 'Octopus, whales and coral', css: { '--bg': '#031b2e', '--panel': '#06263f', '--panel2': '#0a3150', '--panel3': '#0e3c61', '--border': '#13507d', '--border2': '#1b6699', '--text': '#e2f7ff', '--muted': '#9fd2ea', '--dim': '#6a9db6', '--accent': '#00e5ff', '--accent2': '#00b8cc', '--grid': '#062b47' },
+    svg: { node: '#062a45', nodeStroke: '#1b6699', text: '#e2f7ff', sub: '#a9dcf2', sub2: '#7fb3cc', canvas: '#031b2e', plStroke: '#031b2e', pl: '#ffd2c8' },
+    emoji: { switch: '🐙', router: '🐳', firewall: '🦈', ap: '🐠' }, mascots: ['🐙', '🐠', '🐳', '🫧', '🐚'], flyer: '🐋' },
+  unicorn: { name: 'Unicorn disco', fun: true, note: 'Pink, lilac and rainbows', css: { '--bg': '#231029', '--panel': '#2f1638', '--panel2': '#3a1c46', '--panel3': '#472355', '--border': '#5a2d6b', '--border2': '#74398a', '--text': '#fff0fb', '--muted': '#f0b8e6', '--dim': '#c08ab5', '--accent': '#ff7ad9', '--accent2': '#e05bbd', '--grid': '#33183d' },
+    svg: { node: '#311739', nodeStroke: '#74398a', text: '#fff0fb', sub: '#ffc4ee', sub2: '#d39ac7', canvas: '#231029', plStroke: '#231029', pl: '#ffe0f6' },
+    emoji: { switch: '🦄', router: '🌈', firewall: '🐉', ap: '🧚' }, mascots: ['🦄', '🌈', '✨', '🍭', '💖'], flyer: '🦄' },
+  spacecats: { name: 'Space cats', fun: true, note: 'Cats in rockets, obviously', css: { '--bg': '#0f1030', '--panel': '#17184a', '--panel2': '#1e2058', '--panel3': '#272a6b', '--border': '#33378a', '--border2': '#4146a6', '--text': '#fff8e1', '--muted': '#ffd98a', '--dim': '#c4a866', '--accent': '#ffcc00', '--accent2': '#e0b000', '--grid': '#1a1c50' },
+    svg: { node: '#181a4d', nodeStroke: '#4146a6', text: '#fff8e1', sub: '#ffe3a3', sub2: '#cdb57a', canvas: '#0f1030', plStroke: '#0f1030', pl: '#fff1c2' },
+    emoji: { switch: '🐱', router: '🚀', firewall: '🐯', ap: '🛰️' }, mascots: ['🐱', '🚀', '🌙', '⭐', '🪐'], flyer: '🚀' },
+  retro: { name: 'Retro terminal', fun: true, note: 'Green phosphor, 1983', css: { '--bg': '#020a02', '--panel': '#051205', '--panel2': '#081a08', '--panel3': '#0c240c', '--border': '#134d13', '--border2': '#1d6b1d', '--text': '#5dff5d', '--muted': '#3fbf3f', '--dim': '#2a8a2a', '--accent': '#5dff5d', '--accent2': '#2fd12f', '--amber': '#ffb000', '--sans': 'ui-monospace, Consolas, monospace', '--grid': '#0b200b' },
+    svg: { node: '#041004', nodeStroke: '#1d6b1d', text: '#7dff7d', sub: '#3fbf3f', sub2: '#2a8a2a', canvas: '#020a02', plStroke: '#020a02', pl: '#5dff5d', font: 'Consolas,ui-monospace,monospace' },
+    mascots: ['▓', '░', '▒'], flyer: '👾' },
+};
+const SVGDEF = { node: '#1b242e', nodeStroke: '#36475a', text: '#e6edf3', sub: '#8a9aab', sub2: '#6f8193', canvas: '#0e1318', pl: '#b9c6d3', plStroke: '#0e1318', fw: '#3a1f26', router: '#2a2440', ap: '#16283a', root: '#3a3015', blockedNode: '#2c1d1f', font: '"Segoe UI",system-ui,Arial,sans-serif' };
+const curTheme = () => THEMES[setting('theme', 'midnight')] || THEMES.midnight;
+const TH = () => ({ ...SVGDEF, ...curTheme().svg });
+function applyTheme() {
+  const t = curTheme(); const root = document.documentElement;
+  for (const k of ['--bg', '--panel', '--panel2', '--panel3', '--border', '--border2', '--text', '--muted', '--dim', '--accent', '--accent2', '--amber', '--sans', '--grid']) root.style.removeProperty(k);
+  for (const [k, v] of Object.entries(t.css)) root.style.setProperty(k, v);
+  document.body.dataset.theme = setting('theme', 'midnight');
+  // canvas decoration for the fun themes: a faint repeating pattern of the theme's mascots
+  if (t.mascots && setting('mascots', true)) {
+    const m = t.mascots; const cells = [[30, 40], [120, 95], [70, 160], [175, 30], [200, 150]];
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="200"><g opacity="0.09" font-size="22">${cells.map(([x, y], i) => `<text x="${x}" y="${y}">${m[i % m.length]}</text>`).join('')}</g></svg>`;
+    root.style.setProperty('--mascots', `url("data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}")`);
+  } else root.style.setProperty('--mascots', 'none');
+  startFlyer();
+}
+let flyerTimer = null;
+function startFlyer() {
+  clearInterval(flyerTimer); $('#flyer')?.remove();
+  const t = curTheme(); if (!t.flyer || !setting('animations', true)) return;
+  const fly = () => {
+    if (ui.tab !== 'topology' || document.hidden) return;
+    const cw = $('#cw'); if (!cw) return;
+    const el = document.createElement('div'); el.id = 'flyer'; el.textContent = t.flyer;
+    el.style.top = (15 + Math.random() * 60) + '%';
+    cw.appendChild(el); setTimeout(() => el.remove(), 9000);
+  };
+  setTimeout(fly, 2500); flyerTimer = setInterval(fly, 45000);
+}
+
+/* ---------- Settings page ---------- */
+function renderSettings(pg) {
+  $('#btnSettings')?.classList.add('on');
+  const st = APP ? appSettings() : (P.settings ||= {});
+  const sel = (id, opts, cur) => `<select id="${id}">${opts.map(([v, l]) => `<option value="${v}" ${String(v) === String(cur) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+  const chk = (id, on, label, hint) => `<label class="chk setrow"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}><span>${label}${hint ? `<div class="muted" style="font-size:11.5px">${hint}</div>` : ''}</span></label>`;
+  const po = APP ? pingOpts() : null;
+  const themeCard = ([k, t]) => { const c = { ...SVGDEF, ...t.svg }; const css = { '--accent': '#3fb6a8', ...t.css };
+    return `<button class="theme-card ${setting('theme', 'midnight') === k ? 'on' : ''}" data-theme="${k}" style="background:${css['--bg'] || '#0e1318'};border-color:${css['--border2'] || '#36475a'};color:${css['--text'] || '#d8e0e8'}">
+      <div class="tc-top"><span class="tc-dot" style="background:${css['--accent']}"></span><span class="tc-dot" style="background:${c.nodeStroke}"></span><span class="tc-dot" style="background:${c.node}"></span>
+        <span style="margin-left:auto;font-size:18px">${t.emoji ? Object.values(t.emoji).slice(0, 3).join('') : ''}</span></div>
+      <div class="tc-name">${esc(t.name)}</div><div class="tc-note" style="color:${css['--muted'] || '#8a9aab'}">${esc(t.note)}</div></button>`; };
+  pg.innerHTML = `<h2>Settings</h2>
+    <p class="lead">Settings are saved with the project in the data folder on this PC.</p>
+    <div class="card"><h3 style="margin-top:0">Appearance</h3>
+      <div class="theme-grid"><div class="muted tg-h">Professional</div>${Object.entries(THEMES).filter(([, t]) => !t.fun).map(themeCard).join('')}
+        <div class="muted tg-h">Fun</div>${Object.entries(THEMES).filter(([, t]) => t.fun).map(themeCard).join('')}</div>
+      <div style="margin-top:12px;display:flex;gap:22px;flex-wrap:wrap">
+        ${chk('stEmoji', setting('themeEmoji', true), 'Use the theme’s animal / alien icons for devices', 'Fun themes only')}
+        ${chk('stMascots', setting('mascots', true), 'Decorate the drawing background', 'Fun themes only')}
+        ${chk('stAnim', setting('animations', true), 'Little visitor flies across the drawing now and then', 'Fun themes only')}
+      </div></div>
+    <div class="grid2" style="margin-top:14px">
+      <div class="card"><h3 style="margin-top:0">Mouse &amp; SSH</h3><div class="form">
+        <label>Double-click on a device</label>${sel('stDbl', [['ssh', 'Open an SSH session'], ['panel', 'Open the side panel'], ['none', 'Do nothing']], setting('dblClick', 'ssh'))}
+        ${APP ? `<label>SSH client</label>${sel('stSsh', [['auto', 'SecureCRT if installed, else Windows OpenSSH'], ['securecrt', 'SecureCRT'], ['openssh', 'Windows OpenSSH console']], st.sshClient)}` : ''}
+        <label>Snap devices to grid</label>${sel('stSnap', [[0, 'Off'], [10, '10 px'], [20, '20 px'], [40, '40 px']], setting('snap', 0))}
+      </div></div>
+      <div class="card"><h3 style="margin-top:0">Drawing</h3><div class="form">
+        <label>Default colours</label>${sel('stColor', [['stp', 'STP role'], ['tc', 'Topology changes'], ['vendor', 'Vendor'], ['role', 'Device role']], setting('colorBy', 'stp'))}
+        <label>Access points</label>${sel('stApMode', [['icon', 'Small icon (add AP columns to show text)'], ['box', 'Full box like other devices']], setting('apMode', 'icon'))}
+      </div>
+        ${chk('stAps', setting('showAPs', true), 'Add access points found via LLDP')}
+        ${chk('stPorts', setting('showPorts', true), 'Show port numbers on cables')}
+        ${chk('stHideBlk', setting('hideBlocked', false), 'Hide STP-blocked cables (show the active tree only)')}
+      </div>
+      ${APP ? `<div class="card"><h3 style="margin-top:0">Collecting</h3><div class="form">
+        <label>Switches at a time</label>${sel('stPar', [[1, '1'], [2, '2'], [4, '4'], [6, '6 (default)'], [8, '8'], [12, '12'], [16, '16']], st.parallel)}
+      </div>
+        ${chk('stLegacy', st.legacy, 'Allow old SSH algorithms', 'diffie-hellman-group1/14-sha1, ssh-rsa, hmac-sha1/md5 – needed for older switches')}
+        ${chk('stSave', st.saveLogin, 'Save logins (encrypted with Windows DPAPI)')}
+        ${chk('stAuto', st.autoCollect, 'Collect automatically after a scan')}
+        ${chk('stUnknown', st.tryUnknown, 'Also try hosts the scan could not identify')}
+      </div>
+      <div class="card"><h3 style="margin-top:0">Ping defaults</h3><div class="form">
+        <label>Seconds between pings</label>${sel('stPgInt', [[0.2, '0.2 s'], [0.5, '0.5 s'], [1, '1 s'], [2, '2 s'], [5, '5 s'], [10, '10 s'], [30, '30 s'], [60, '60 s']], po.interval)}
+        <label>Total pings</label>${sel('stPgCnt', [[10, '10'], [100, '100'], [1000, '1 000'], [10000, '10 000'], [0, 'Unlimited']], po.count)}
+        <label>Timeout</label>${sel('stPgTo', [[500, '500 ms'], [1000, '1 000 ms'], [2000, '2 000 ms'], [5000, '5 000 ms']], po.timeout)}
+      </div></div>
+      <div class="card"><h3 style="margin-top:0">About</h3><div class="kv"><div>Version</div><div>${esc(APP.version)}</div><div>Data folder</div><div class="mono" style="word-break:break-all">${esc(APP.dataDir || '')}</div></div>
+        <div class="row" style="margin-top:10px;gap:6px"><button class="btn sm" onclick="api('/api/open',{what:'data'})">Open data folder</button><button class="btn sm" onclick="go('creds')">🔑 Credentials</button></div></div>` : ''}
+    </div>`;
+  const S = (k, v) => { P.settings ||= {}; P.settings[k] = v; save(); };
+  $$('[data-theme]', pg).forEach(b => b.onclick = () => { S('theme', b.dataset.theme); applyTheme(); renderSettings(pg); toast(`Theme: ${THEMES[b.dataset.theme].name}`); });
+  $('#stEmoji').onchange = e => S('themeEmoji', e.target.checked);
+  $('#stMascots').onchange = e => { S('mascots', e.target.checked); applyTheme(); };
+  $('#stAnim').onchange = e => { S('animations', e.target.checked); startFlyer(); };
+  $('#stDbl').onchange = e => S('dblClick', e.target.value);
+  $('#stSnap').onchange = e => S('snap', +e.target.value);
+  $('#stColor').onchange = e => { S('colorBy', e.target.value); ui.colorBy = e.target.value; };
+  $('#stApMode').onchange = e => S('apMode', e.target.value);
+  $('#stAps').onchange = e => setShowAPs(e.target.checked);
+  $('#stPorts').onchange = e => { S('showPorts', e.target.checked); ui.showPorts = e.target.checked; };
+  $('#stHideBlk').onchange = e => S('hideBlocked', e.target.checked);
+  if (APP) {
+    $('#stSsh').onchange = e => { st.sshClient = e.target.value; save(); };
+    $('#stPar').onchange = e => { st.parallel = +e.target.value; save(); };
+    $('#stLegacy').onchange = e => { st.legacy = e.target.checked; save(); };
+    $('#stSave').onchange = e => { st.saveLogin = e.target.checked; save(); };
+    $('#stAuto').onchange = e => { st.autoCollect = e.target.checked; save(); };
+    $('#stUnknown').onchange = e => { st.tryUnknown = e.target.checked; save(); };
+    $('#stPgInt').onchange = e => { po.interval = +e.target.value; save(); };
+    $('#stPgCnt').onchange = e => { po.count = +e.target.value; save(); };
+    $('#stPgTo').onchange = e => { po.timeout = +e.target.value; save(); };
+  }
+}
+
+/* ---------- compact access points ---------- */
+const AP_COLS = [['apName', 'Name'], ['apIp', 'IP'], ['apModel', 'Model'], ['apPort', 'Switch port']];
+const apCompact = S => S.kind === 'ap' && setting('apMode', 'icon') === 'icon';
+function apLabelLines(S) {
+  const c = setting('nodeCols', {}); const out = [];
+  if (c.apName) out.push(S.hostname);
+  if (c.apIp && S.ip) out.push(S.ip);
+  if (c.apModel && (S.model || modelName(S))) out.push(modelName(S) || S.model);
+  if (c.apPort) { const n = neighborsOf(S.id, S.siteId)[0]; if (n) { const o = swById(n.other.sw); if (o) out.push(`${o.hostname} ${n.other.port || ''}`.trim()); } }
+  return out;
+}
+function deviceGlyph(kind, color) {
+  const t = curTheme();
+  if (t.emoji && setting('themeEmoji', true)) return `<text x="13" y="19" text-anchor="middle" font-size="20">${t.emoji[kind] || t.emoji.switch}</text>`;
+  return nodeIcon(kind, color);
+}
+function apNodeSvg(S, isSel) {
+  const th = TH(); const lines = apLabelLines(S);
+  const stroke = isSel ? '#3fb6a8' : '#4c9be8';
+  return `<g class="nd" data-node="${S.id}" transform="translate(${S.x - 18},${S.y - 18})" style="cursor:${ui.linkMode ? 'crosshair' : 'grab'}">
+    <circle class="box" cx="18" cy="18" r="17" fill="${th.ap}" stroke="${stroke}" stroke-width="${isSel ? 2.4 : 1.4}"/>
+    <g transform="translate(5,5)">${deviceGlyph('ap', null)}</g>
+    ${S.ip && PING[S.ip] ? `<circle cx="31" cy="31" r="4.5" fill="${PING[S.ip].ms >= 0 ? '#3fcf8e' : '#e5574f'}" stroke="${th.canvas}" stroke-width="1.5"/>` : ''}
+    ${lines.map((l, i) => `<text x="18" y="${50 + i * 13}" text-anchor="middle" font-size="${i ? 9.5 : 10.5}" fill="${i ? th.sub : th.text}" style="paint-order:stroke;stroke:${th.canvas};stroke-width:3px">${esc(l)}</text>`).join('')}
+    <title>${esc(S.hostname)}${S.ip ? '\n' + esc(S.ip) : ''}${S.model ? '\n' + esc(S.model) : ''}${S.notes ? '\n' + esc(S.notes) : ''}</title></g>`;
+}
+
+/* ---------- topology layouts: each layout keeps its own positions per site ---------- */
+const LAYOUTS = [['free', 'Free (your own)'], ['tree', 'STP tree'], ['radial', 'Radial from root'], ['layers', 'Layers by role'], ['organic', 'Organic'], ['grid', 'Grid']];
+function layoutGaps(sws) { return { gx: Math.max(225, Math.max(...sws.map(nodeW)) + 40), gy: Math.max(165, Math.max(...sws.map(nodeH)) + 100) }; }
+function computeTree(sws) {
+  const pos = {}; const { depth, start } = depthMap(); const levels = {};
+  for (const s of sws) { const d = depth[s.id]; (levels[d == null ? 99 : d] ||= []).push(s); }
+  const keys = Object.keys(levels).map(Number).sort((a, b) => a - b); const { gx, gy } = layoutGaps(sws);
+  keys.forEach((k, li) => {
+    let row = levels[k];
+    if (li > 0) { const bary = s => { const ns = neighborsOf(s.id).map(x => pos[x.other.sw]?.x).filter(v => v != null); return ns.length ? ns.reduce((a, b) => a + b, 0) / ns.length : 1e9; }; row = row.map(s => [s, bary(s)]).sort((a, b) => a[1] - b[1] || a[0].hostname.localeCompare(b[0].hostname)).map(a => a[0]); }
+    else row.sort((a, b) => (a === start ? -1 : b === start ? 1 : a.hostname.localeCompare(b.hostname)));
+    const per = k === 99 ? 8 : 12;
+    row.forEach((s, i) => { const sub = Math.floor(i / per), j = i % per, cnt = Math.min(per, row.length - sub * per); pos[s.id] = { x: Math.round((j - (cnt - 1) / 2) * gx), y: Math.round((li + sub * 0.55) * gy + (k === 99 ? 60 : 0)) }; });
+  });
+  return pos;
+}
+function computeRadial(sws) {
+  const pos = {}; if (!sws.length) return pos;
+  const { depth, start } = depthMap(); const root = start && sws.includes(start) ? start : sws[0];
+  pos[root.id] = { x: 0, y: 0 };
+  const byD = {}; for (const s of sws) if (s !== root) { const d = depth[s.id]; (byD[d == null || d === 0 ? 99 : d] ||= []).push(s); }
+  const avgW = sws.reduce((a, s) => a + nodeW(s), 0) / sws.length;
+  let r = 0; const ang = { [root.id]: -Math.PI / 2 };
+  for (const k of Object.keys(byD).map(Number).sort((a, b) => a - b)) {
+    const row = byD[k];
+    const mean = s => { const a = neighborsOf(s.id).map(x => ang[x.other.sw]).filter(v => v != null); return a.length ? Math.atan2(a.reduce((p, v) => p + Math.sin(v), 0), a.reduce((p, v) => p + Math.cos(v), 0)) : 9; };
+    row.sort((a, b) => mean(a) - mean(b) || a.hostname.localeCompare(b.hostname));
+    r = Math.max(r + 280, row.length * (avgW + 40) / (2 * Math.PI));
+    const a0 = row.length === 1 ? mean(row[0]) % 9 || -Math.PI / 2 : -Math.PI / 2;
+    row.forEach((s, j) => { const a = a0 + 2 * Math.PI * j / row.length; ang[s.id] = a; pos[s.id] = { x: Math.round(Math.cos(a) * r), y: Math.round(Math.sin(a) * r * 0.72) }; });
+  }
+  return pos;
+}
+function computeLayers(sws) {
+  const pos = {}; const { gx, gy } = layoutGaps(sws);
+  const rowOf = s => { const k = s.kind || 'switch'; if (k === 'firewall' || k === 'router') return 0; if (k === 'ap') return 5; return { core: 1, distribution: 2, access: 3 }[s.role] ?? 4; };
+  const rows = {}; for (const s of sws) (rows[rowOf(s)] ||= []).push(s);
+  Object.keys(rows).map(Number).sort((a, b) => a - b).forEach((k, li) => {
+    const bary = s => { const ns = neighborsOf(s.id).map(x => pos[x.other.sw]?.x).filter(v => v != null); return ns.length ? ns.reduce((a, b) => a + b, 0) / ns.length : 1e9; };
+    const row = rows[k].map(s => [s, bary(s)]).sort((a, b) => a[1] - b[1] || a[0].hostname.localeCompare(b[0].hostname)).map(a => a[0]);
+    const per = k === 5 ? 16 : 12, step = k === 5 ? 90 : gx;
+    row.forEach((s, i) => { const sub = Math.floor(i / per), j = i % per, cnt = Math.min(per, row.length - sub * per); pos[s.id] = { x: Math.round((j - (cnt - 1) / 2) * step), y: Math.round((li + sub * 0.5) * gy) }; });
+  });
+  return pos;
+}
+function computeOrganic(sws) {
+  const pos = computeTree(sws); const n = sws.length; if (n < 2) return pos;
+  const P0 = sws.map(s => ({ id: s.id, x: pos[s.id].x + (Math.random() - 0.5) * 10, y: pos[s.id].y + (Math.random() - 0.5) * 10, w: nodeW(s), h: nodeH(s) }));
+  const idx = Object.fromEntries(P0.map((p, i) => [p.id, i]));
+  const edges = siteLinks().map(l => [idx[l.a.sw], idx[l.b.sw]]).filter(([a, b]) => a != null && b != null && a !== b);
+  const k = Math.max(...P0.map(p => p.w)) * 0.9 + 60; let temp = k * 2;
+  const iters = n > 300 ? 120 : 300;
+  for (let it = 0; it < iters; it++) {
+    const dx = new Float64Array(n), dy = new Float64Array(n);
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+      let x = P0[i].x - P0[j].x, y = P0[i].y - P0[j].y; let d = Math.hypot(x, y) || 0.1;
+      const f = k * k / d * (d < (P0[i].w + P0[j].w) / 2 + 30 ? 3 : 1);
+      dx[i] += x / d * f; dy[i] += y / d * f; dx[j] -= x / d * f; dy[j] -= y / d * f;
+    }
+    for (const [a, b] of edges) { const x = P0[a].x - P0[b].x, y = P0[a].y - P0[b].y, d = Math.hypot(x, y) || 0.1, f = d * d / k; dx[a] -= x / d * f; dy[a] -= y / d * f; dx[b] += x / d * f; dy[b] += y / d * f; }
+    for (let i = 0; i < n; i++) { const d = Math.hypot(dx[i], dy[i]) || 1; P0[i].x += dx[i] / d * Math.min(d, temp); P0[i].y += dy[i] / d * Math.min(d, temp) * 0.8; }
+    temp *= 0.985;
+  }
+  const out = {}; for (const p of P0) out[p.id] = { x: Math.round(p.x), y: Math.round(p.y) };
+  return out;
+}
+function computeGrid(sws) {
+  const pos = {}; const { gx, gy } = layoutGaps(sws);
+  const ord = { firewall: 0, router: 1, switch: 2, ap: 3 }, rord = { core: 0, distribution: 1, access: 2, other: 3 };
+  const list = sws.slice().sort((a, b) => (ord[a.kind || 'switch'] - ord[b.kind || 'switch']) || ((rord[a.role] ?? 4) - (rord[b.role] ?? 4)) || a.hostname.localeCompare(b.hostname));
+  const cols = Math.max(1, Math.ceil(Math.sqrt(list.length * 1.7)));
+  list.forEach((s, i) => { pos[s.id] = { x: (i % cols) * gx, y: Math.floor(i / cols) * gy * 0.8 }; });
+  return pos;
+}
+const computeLayout = (mode, sws) => ({ tree: computeTree, radial: computeRadial, layers: computeLayers, organic: computeOrganic, grid: computeGrid })[mode]?.(sws) || {};
+function rememberLayout(s) {
+  s.layouts ||= {}; const cur = s.layoutMode || 'free';
+  s.layouts[cur] = { pos: Object.fromEntries(siteSw(s.id).map(d => [d.id, [d.x, d.y]])), bend: Object.fromEntries(P.links.filter(l => l.siteId === s.id && l.bend).map(l => [l.id, l.bend])) };
+}
+function switchLayout(mode) {
+  const s = site(); if ((s.layoutMode || 'free') === mode) return;
+  rememberLayout(s); s.layoutMode = mode;
+  const L = s.layouts[mode]; const sws = siteSw();
+  const missing = !L || sws.some(d => !L.pos?.[d.id]);
+  const calc = missing && mode !== 'free' ? computeLayout(mode, sws) : null;
+  for (const d of sws) { const p = L?.pos?.[d.id]; if (p) { d.x = p[0]; d.y = p[1]; } else if (calc?.[d.id]) { d.x = calc[d.id].x; d.y = calc[d.id].y; } }
+  for (const l of P.links) if (l.siteId === s.id) l.bend = L?.bend?.[l.id] || null;
+  save(); renderTopology($('#main')); fit();
+}
+function rearrange() {
+  const s = site(), mode = s.layoutMode || 'free';
+  if (mode === 'free') return autoLayout();
+  const sws = siteSw(); const before = sws.map(d => [d.id, d.x, d.y]);
+  const pos = computeLayout(mode, sws);
+  for (const d of sws) if (pos[d.id]) { d.x = pos[d.id].x; d.y = pos[d.id].y; }
+  for (const l of P.links) if (l.siteId === s.id) l.bend = null;
+  save(); drawTopo(); fit();
+  toast(`Re-arranged (${LAYOUTS.find(x => x[0] === mode)[1]}).`, { action: 'Undo', onAction: () => { for (const [id, x, y] of before) { const d = swById(id); if (d) { d.x = x; d.y = y; } } save(); drawTopo(); } });
+}
+function copyLayoutToFree() {
+  const s = site(); if ((s.layoutMode || 'free') === 'free') return;
+  s.layouts ||= {}; s.layouts.free = { pos: Object.fromEntries(siteSw().map(d => [d.id, [d.x, d.y]])), bend: {} };
+  save(); toast('This arrangement is now also your Free layout.');
+}
+
+/* ---------- scan results learn the vendor from collected output ---------- */
+function scanLearn(sw) {
+  if (typeof JOB === 'undefined' || !JOB.scan || !sw?.ip) return;
+  for (const x of JOB.scan.items) {
+    if (x.ip !== sw.ip && x.ip !== sw.data?.target) continue;
+    if (sw.vendor && sw.vendor !== 'unknown' && x.vendor !== sw.vendor) { x.vendor = sw.vendor; x.how = 'identified when collecting'; }
+    if (!x.hostname && sw.hostname && !isIp(sw.hostname)) x.hostname = sw.hostname;
+    if (sw.data?.version && !x.sysdescr) x.sysdescr = [sw.model, sw.data.version].filter(Boolean).join(' ');
+  }
+}

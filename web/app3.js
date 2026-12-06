@@ -420,6 +420,7 @@ async function init() {
     appChrome();
   }
   normalizeProject();
+  applyTheme();
   render();
   save(true);
 }

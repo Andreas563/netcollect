@@ -45,9 +45,10 @@ function nodeLines(S, I) {
   if ((col('notes') || (S.kind && S.kind !== 'switch')) && S.notes) lines.push(S.notes);
   return lines.filter((l, i) => i === 0 || l);
 }
-const nodeH = S => Math.max(NODE_H, 26 + (nodeLines(S, inst(S)).length - 1) * 15);
+const nodeH = S => apCompact(S) ? 36 : Math.max(NODE_H, 26 + (nodeLines(S, inst(S)).length - 1) * 15);
 // width grows with the text so names are never cut off
 function nodeW(S) {
+  if (apCompact(S)) return 36;
   const L = nodeLines(S, inst(S));
   return Math.max(NODE_W, Math.round(Math.max(L[0].length * 8.4, ...L.slice(1).map(l => l.length * 6.2)) + 66));
 }
@@ -69,7 +70,7 @@ let P;
 try { P = APP ? null : JSON.parse(localStorage.getItem(STORE) || 'null'); } catch (e) { P = null; }
 if (!P || !Array.isArray(P.sites) || !P.sites.length) P = newProject();
 
-const ui = { tab: 'topology', sel: null, linkFrom: null, bgEdit: false, colorBy: 'stp', showPorts: true, showEnd: false, panelOpen: true,
+const ui = { tab: 'topology', sel: null, linkFrom: null, bgEdit: false, colorBy: (P.settings && P.settings.colorBy) || 'stp', showPorts: !(P.settings && P.settings.showPorts === false), showEnd: false, panelOpen: true,
   sort: {}, filter: '', insFilter: 'all' };
 
 let saveTimer = null;
@@ -318,6 +319,7 @@ function importText(text, fileName, opts = {}) {
   sw.data = d;
   sw.importedAt = new Date().toISOString();
   relink(sid);
+  try { scanLearn(sw); } catch (e) { }
   const merged = dedupeDevices(sid);
   if (merged && !P.switches.includes(sw)) sw = siteSw(sid).find(s => s.data === d) || sw;
   try { learnModelNames(); } catch (e) { }

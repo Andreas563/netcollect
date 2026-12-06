@@ -21,6 +21,11 @@ Spanning tree, LLDP, interfaces, time/NTP and reachability. Everything stays on 
 - **Multi-select**: in the topology, use ⬚ Select or Shift+drag for a box, Shift/Ctrl-click to add or remove one device, and Ctrl+A for all. The Devices table has checkboxes. You can bulk edit (type, vendor, role, site, notes), collect, set logins, arrange and remove.
 - **Insights per device**, exportable as a Markdown report. Each finding comes with a suggested configuration that you review and apply yourself.
 - **Collect all + schedule** (daily or every N hours) and optional start with Windows.
+- **⚙ Settings** (top right): themes, double-click action, SSH client, snap to grid, default colours, access point display, collecting options and ping defaults.
+- **Themes**: Midnight, Daylight and Nord, plus fun themes (Alien invasion 👽, Jungle 🦜, Deep ocean 🐙, Unicorn disco 🦄, Space cats 🐱 and Retro terminal) with animal/alien device icons, background decoration and the occasional visitor flying across the drawing.
+- **Topology layouts**: Free, STP tree, Radial from root, Layers by role, Organic and Grid. Each layout remembers its own positions per site, so you can rearrange freely in any of them; "Keep as free" copies one to your Free layout. There's also an option to hide STP-blocked cables.
+- **Access points** are drawn as small icons; tick AP columns (name, IP, model, switch port) to show text.
+- **Scan results** pick up the vendor and name found when a switch is collected.
 - **🔑 Credentials** (top right): every saved login with its username, whether a password and an enable password are saved, when it last changed, and which devices use it. You can edit, delete, or add a login for several devices at once.
 - **Per-device logins**, encrypted with Windows DPAPI. Double-click a device to open an SSH session (Windows Terminal or SecureCRT).
 - Supports **legacy SSH algorithms** (diffie-hellman-group1/14-sha1, hmac-sha1/md5) for older switches.

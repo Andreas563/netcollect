@@ -53,13 +53,14 @@ function renderNav() {
 }
 function renderMain() {
   $('#btnCreds')?.classList.toggle('on', ui.tab === 'creds');
+  $('#btnSettings')?.classList.toggle('on', ui.tab === 'settings');
   const m = $('#main');
   if (ui.tab === 'import') { ui.tab = 'collect'; ui.impOpen = true; }
-  if (!TABS.some(t => t[0] === ui.tab) && !(APP && ui.tab === 'creds')) ui.tab = 'topology';
+  if (!TABS.some(t => t[0] === ui.tab) && !(APP && ui.tab === 'creds') && ui.tab !== 'settings') ui.tab = 'topology';
   if (ui.tab === 'topology') return renderTopology(m);
   m.innerHTML = `<div class="view"><div class="page" id="page"></div></div>`;
   const pg = $('#page');
-  ({ creds: renderCreds, collect: APP ? renderCollect : renderImport, ifaces: renderIfaces, switches: renderSwitches, stp: renderStp, lldp: renderLldp, insights: renderInsights, ping: renderPing, export: renderExport })[ui.tab](pg);
+  ({ settings: renderSettings, creds: renderCreds, collect: APP ? renderCollectWithImport : renderImport, ifaces: renderIfaces, switches: renderSwitches, stp: renderStp, lldp: renderLldp, insights: renderInsights, ping: renderPing, export: renderExport })[ui.tab](pg);
 }
 function go(tab, selId) {
   ui.tab = tab; if (selId) ui.sel = { type: 'sw', id: selId };
@@ -147,7 +148,9 @@ function renderTopology(m) {
           <button class="btn sm" id="tbAdd" title="Add a device">＋ Device</button>
           <button class="btn sm ${ui.linkMode ? 'on' : ''}" id="tbLink" title="Draw a cable: click two switches">⟋ Cable</button>
           <button class="btn sm ${ui.selMode ? 'on' : ''}" id="tbSelect" title="Select several devices: drag a box around them. Shift+drag works without this mode; Shift/Ctrl-click adds or removes one device.">⬚ Select</button>
-          <button class="btn sm" id="tbLayout" title="Arrange as a tree from the root bridge">Auto-layout</button>
+          <span class="lbl">Layout</span><select id="tbView" title="Each layout keeps its own positions – move devices freely in any of them">${LAYOUTS.map(([k, l]) => `<option value="${k}" ${(s.layoutMode || 'free') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          <button class="btn sm" id="tbLayout" title="${(s.layoutMode || 'free') === 'free' ? 'Arrange your free layout as a tree from the root bridge' : 'Calculate this layout again'}">↻ Re-arrange</button>
+          ${(s.layoutMode || 'free') !== 'free' ? '<button class="btn sm" id="tbKeep" title="Use this arrangement as your Free layout too">Keep as free</button>' : ''}
           <button class="btn sm" id="tbFit" title="Zoom to fit">Fit</button>
           <button class="btn sm" id="tbCols" title="Choose what each device box shows">Columns ▾</button>
           ${APP ? `<button class="btn sm" id="tbCollectAll" title="Collect all switches with an IP in this site">⟳ Collect all</button><button class="btn sm" id="tbPing" title="Ping every device with an IP in this site once (ICMP echo). For continuous ping with statistics use the Ping tab.">◉ Ping</button>` : ''}
@@ -175,8 +178,8 @@ function renderTopology(m) {
         <style>
           .hdl{opacity:0;transition:opacity .12s}.lkg:hover .hdl,.lkg.sel .hdl{opacity:1}
           .nd:hover rect.box{stroke:#5b7088}
-          text{font-family:"Segoe UI",system-ui,Arial,sans-serif}
-          .pl{font-family:Consolas,ui-monospace,monospace;font-size:10.5px;fill:#b9c6d3;paint-order:stroke;stroke:#0e1318;stroke-width:3px}
+          text{font-family:${TH().font}}
+          .pl{font-family:Consolas,ui-monospace,monospace;font-size:10.5px;fill:${TH().pl};paint-order:stroke;stroke:${TH().plStroke};stroke-width:3px}
         </style>
         <g id="vp"><g id="gbg"><image id="bgImg" preserveAspectRatio="none"/><rect id="bgEdge" fill="none" stroke="#3fb6a8" stroke-dasharray="8 6" stroke-width="2"/></g><g id="glinks"></g><g id="gend"></g><g id="gnodes"></g></g>
       </svg>
@@ -197,14 +200,16 @@ function bindTopo() {
   const s = site();
   $('#tbAdd').onclick = () => addSwitchDialog();
   $('#tbLink').onclick = () => { ui.linkMode = !ui.linkMode; ui.linkFrom = null; renderTopology($('#main')); };
-  $('#tbLayout').onclick = () => autoLayout();
+  $('#tbLayout').onclick = () => rearrange();
+  $('#tbView').onchange = e => switchLayout(e.target.value);
+  if ($('#tbKeep')) $('#tbKeep').onclick = copyLayoutToFree;
   $('#tbFit').onclick = fit;
   $('#tbCols').onclick = e => columnsMenu(e.target);
   if ($('#tbCollectAll')) $('#tbCollectAll').onclick = () => collectAll();
   if ($('#tbPing')) $('#tbPing').onclick = () => pingSite(true);
   $('#tbSelect').onclick = () => { ui.selMode = !ui.selMode; $('#tbSelect').classList.toggle('on', ui.selMode); $('#svg').style.cursor = ui.selMode ? 'crosshair' : ''; };
-  $('#tbColor').onchange = e => { ui.colorBy = e.target.value; drawTopo(); };
-  $('#tbPorts').onchange = e => { ui.showPorts = e.target.checked; drawTopo(); };
+  $('#tbColor').onchange = e => { ui.colorBy = e.target.value; P.settings ||= {}; P.settings.colorBy = ui.colorBy; save(); drawTopo(); };
+  $('#tbPorts').onchange = e => { ui.showPorts = e.target.checked; P.settings ||= {}; P.settings.showPorts = ui.showPorts; save(); drawTopo(); };
   $('#tbEnd').onchange = e => { ui.showEnd = e.target.checked; drawTopo(); };
   $('#tbAps').onchange = e => { setShowAPs(e.target.checked); drawTopo(); renderSites(); renderNav(); };
   $('#tbBg').onclick = () => $('#fileBg').click();
@@ -235,7 +240,7 @@ function bindTopo() {
     const h = e.target.closest('[data-handle]');
     if (h) { const l = P.links.find(x => x.id === h.dataset.handle); if (l) { l.bend = null; save(); drawTopo(); } return; }
     const n = e.target.closest('[data-node]');
-    if (n && !ui.linkMode) { openSsh(swById(n.dataset.node)); return; }
+    if (n && !ui.linkMode) { const dc = setting('dblClick', 'ssh'); if (dc === 'ssh') openSsh(swById(n.dataset.node)); else if (dc === 'panel') { ui.sel = { type: 'sw', id: n.dataset.node }; drawTopo(); renderPanel(); } return; }
     if (!n && !ui.bgEdit) { const w = toWorld(e); addSwitchDialog(w); }
   });
 }
@@ -272,9 +277,10 @@ function onDown(e) {
 function onMove(e) {
   if (!drag) return;
   const s = site(); const w = toWorld(e);
-  if (drag.type === 'group') { for (const g of drag.list) { g.s.x = Math.round(w.x - g.ox); g.s.y = Math.round(w.y - g.oy); } drag.moved = true; }
+  const sn = setting('snap', 0), snap = v => sn ? Math.round(v / sn) * sn : Math.round(v);
+  if (drag.type === 'group') { for (const g of drag.list) { g.s.x = snap(w.x - g.ox); g.s.y = snap(w.y - g.oy); } drag.moved = true; }
   else if (drag.type === 'marq') { drag.x1 = w.x; drag.y1 = w.y; drag.moved = true; drawMarquee(drag); return; }
-  else if (drag.type === 'node') { const nx = Math.round(w.x - drag.ox), ny = Math.round(w.y - drag.oy); if (Math.abs(nx - drag.sw.x) + Math.abs(ny - drag.sw.y) > 1) drag.moved = true; drag.sw.x = nx; drag.sw.y = ny; }
+  else if (drag.type === 'node') { const nx = snap(w.x - drag.ox), ny = snap(w.y - drag.oy); if (Math.abs(nx - drag.sw.x) + Math.abs(ny - drag.sw.y) > 1) drag.moved = true; drag.sw.x = nx; drag.sw.y = ny; }
   else if (drag.type === 'bend') {
     const l = drag.l, A = swById(l.a.sw), B = swById(l.b.sw);
     l.bend = { dx: Math.round(w.x - (A.x + B.x) / 2), dy: Math.round(w.y - (A.y + B.y) / 2) }; drag.moved = true;
@@ -348,6 +354,7 @@ function drawTopo() {
     const cx = 2 * hx - mx, cy = 2 * hy - my;
     const pa = stpPort(A, l.a.port, id), pb = stpPort(B, l.b.port, id);
     const blocked = [pa, pb].some(p => p && (['Alternate', 'Backup'].includes(p.role) || ['Blocking', 'Broken'].includes(p.state)));
+    if (blocked && setting('hideBlocked', false)) continue;
     const down = [pa, pb].some(p => p && (p.state === 'Down' || p.role === 'Disabled'));
     const known = pa || pb;
     let col = known ? (blocked ? '#e5574f' : down ? '#5f6f80' : '#3fb6a8') : '#6b7785';
@@ -406,16 +413,17 @@ function drawTopo() {
     const I = inst(S, id); const isRoot = R.sw?.id === S.id;
     const isSel = (sel?.type === 'sw' && sel.id === S.id) || ui.linkFrom === S.id || ui.multi.has(S.id);
     const kind = S.kind || 'switch';
-    const W = nodeW(S);
-    let fill = '#1b242e';
-    if (kind === 'firewall') fill = '#3a1f26';
-    else if (kind === 'router') fill = '#2a2440';
-    else if (kind === 'ap') fill = '#16283a';
+    if (apCompact(S)) { N += apNodeSvg(S, isSel); continue; }
+    const W = nodeW(S); const th = TH();
+    let fill = th.node;
+    if (kind === 'firewall') fill = th.fw;
+    else if (kind === 'router') fill = th.router;
+    else if (kind === 'ap') fill = th.ap;
     else if (ui.colorBy === 'tc') fill = tcColor(I?.tcCount);
     else if (ui.colorBy === 'vendor') fill = VCOLOR[S.vendor || ''] + '33';
     else if (ui.colorBy === 'role') fill = ROLECOL[S.role] || ROLECOL.other;
-    else if (ui.colorBy === 'stp') fill = isRoot ? '#3a3015' : I && Object.values(I.ports).some(p => ['Alternate', 'Backup'].includes(p.role)) ? '#2c1d1f' : '#1b242e';
-    const stroke = isSel ? '#3fb6a8' : isRoot ? '#e3a83f' : S.rogue ? '#e5574f' : kind === 'firewall' ? '#c2566b' : kind === 'router' ? '#a07be0' : kind === 'ap' ? '#4c9be8' : S.stub ? '#5f6f80' : '#36475a';
+    else if (ui.colorBy === 'stp') fill = isRoot ? th.root : I && Object.values(I.ports).some(p => ['Alternate', 'Backup'].includes(p.role)) ? th.blockedNode : th.node;
+    const stroke = isSel ? '#3fb6a8' : isRoot ? '#e3a83f' : S.rogue ? '#e5574f' : kind === 'firewall' ? '#c2566b' : kind === 'router' ? '#a07be0' : kind === 'ap' ? '#4c9be8' : S.stub ? '#5f6f80' : th.nodeStroke;
     const lines = nodeLines(S, I); const H = nodeH(S);
     const x = S.x - W / 2, y = S.y - H / 2;
     const tag = kind === 'firewall' ? 'FIREWALL' : kind === 'router' ? 'ROUTER / GW' : S.rogue ? 'UNKNOWN' : S.data?.l3?.isL3 ? 'L3' : '';
@@ -423,9 +431,9 @@ function drawTopo() {
     N += `<g class="nd" data-node="${S.id}" transform="translate(${x},${y})" style="cursor:${ui.linkMode ? 'crosshair' : 'grab'}" ${S.stub ? 'opacity=".85"' : ''}>
       <rect class="box" width="${W}" height="${H}" rx="${kind === 'switch' ? 8 : 18}" fill="${fill}" stroke="${stroke}" stroke-width="${isSel || isRoot || S.rogue ? 2.2 : 1.2}" ${S.stub || S.rogue ? 'stroke-dasharray="5 4"' : ''}/>
       ${kind === 'switch' ? `<rect x="0" y="0" width="5" height="${H}" rx="2" fill="${VCOLOR[S.vendor || '']}"/>` : ''}
-      <g transform="translate(${kind === 'switch' ? 12 : 9},14)">${nodeIcon(kind, kind === 'switch' ? (VCOLOR[S.vendor || ''] || '#8a9aab') : null)}</g>
-      <text x="46" y="19" font-size="12.5" font-weight="650" fill="#e6edf3">${esc(lines[0])}</text>
-      ${lines.slice(1).map((l, i) => `<text x="46" y="${34 + i * 15}" font-size="${i ? 10 : 10.5}" fill="${i ? '#6f8193' : '#8a9aab'}">${esc(l)}</text>`).join('')}
+      <g transform="translate(${kind === 'switch' ? 12 : 9},14)">${deviceGlyph(kind, kind === 'switch' ? (VCOLOR[S.vendor || ''] || '#8a9aab') : null)}</g>
+      <text x="46" y="19" font-size="12.5" font-weight="650" fill="${th.text}">${esc(lines[0])}</text>
+      ${lines.slice(1).map((l, i) => `<text x="46" y="${34 + i * 15}" font-size="${i ? 10 : 10.5}" fill="${i ? th.sub2 : th.sub}">${esc(l)}</text>`).join('')}
       ${tag ? `<g transform="translate(${isRoot || I?.tcCount >= 1000 ? W - 30 - tag.length * 6.6 - 22 : W - tag.length * 6.6 - 14},-9)"><rect width="${tag.length * 6.6 + 12}" height="17" rx="8.5" fill="${tagCol}"/><text x="${(tag.length * 6.6 + 12) / 2}" y="12.5" text-anchor="middle" font-size="10" font-weight="800" fill="#0e1318">${tag}</text></g>` : ''}
       ${isRoot ? `<g transform="translate(${W - 22},-9)"><rect width="30" height="17" rx="8.5" fill="#e3a83f"/><text x="15" y="12.5" text-anchor="middle" font-size="10" font-weight="800" fill="#0e1318">ROOT</text></g>` : ''}
       ${S.ip && PING[S.ip] ? `<circle cx="${W - 11}" cy="${H - 11}" r="4.5" fill="${PING[S.ip].ms >= 0 ? '#3fcf8e' : '#e5574f'}" stroke="#0e1318" stroke-width="1.5"><title>${PING[S.ip].ms >= 0 ? 'Ping ' + PING[S.ip].ms + ' ms' : 'No ping reply'} (${new Date(PING[S.ip].t).toLocaleTimeString()})</title></circle>` : ''}
@@ -495,7 +503,7 @@ function exportSvgString() {
   const w = Math.round(b.x1 - b.x0), h = Math.round(b.y1 - b.y0);
   const style = $('#svg style').outerHTML;
   const inner = $('#vp').innerHTML.replace(/<rect id="bgEdge"[^>]*>(<\/rect>)?/, '');
-  return { w, h, svg: `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="${b.x0} ${b.y0} ${w} ${h}" width="${w}" height="${h}">${style}<rect x="${b.x0}" y="${b.y0}" width="${w}" height="${h}" fill="#0e1318"/>${inner}<text x="${b.x0 + 12}" y="${b.y1 - 12}" font-size="12" fill="#5f6f80">${esc(P.name)} · ${esc(site().name)} · ${esc(curInst())} · ${new Date().toLocaleString()}</text></svg>` };
+  return { w, h, svg: `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="${b.x0} ${b.y0} ${w} ${h}" width="${w}" height="${h}">${style}<rect x="${b.x0}" y="${b.y0}" width="${w}" height="${h}" fill="${TH().canvas}"/>${inner}<text x="${b.x0 + 12}" y="${b.y1 - 12}" font-size="12" fill="#5f6f80">${esc(P.name)} · ${esc(site().name)} · ${esc(curInst())} · ${new Date().toLocaleString()}</text></svg>` };
 }
 function exportImage(kind) {
   const { w, h, svg } = exportSvgString();
@@ -804,11 +812,13 @@ function columnsMenu(btn) {
   const r = btn.getBoundingClientRect();
   const m = document.createElement('div'); m.className = 'ctx'; m.id = 'ctxMenu';
   m.innerHTML = `<div class="ctx-t">Show in each device box</div>` + NODE_COLS.map(([k, l]) => `<label class="ctx-i" style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-col="${k}" ${col(k) ? 'checked' : ''}>${esc(l)}</label>`).join('') +
+    `<div class="ctx-t" style="margin-top:6px">Access points ${setting('apMode', 'icon') === 'icon' ? '<span class="muted">(icon only when none ticked)</span>' : ''}</div>` + AP_COLS.map(([k, l]) => `<label class="ctx-i" style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-apcol="${k}" ${setting('nodeCols', {})[k] ? 'checked' : ''}>${esc(l)}</label>`).join('') +
     `<div style="display:flex;gap:6px;padding:6px 6px 2px"><button class="btn sm" data-preset="min">Minimal</button><button class="btn sm" data-preset="std">Standard</button><button class="btn sm" data-preset="all">Everything</button></div>`;
   document.body.appendChild(m);
   m.style.left = r.left + 'px'; m.style.top = (r.bottom + 6) + 'px';
   const apply = () => { save(); drawTopo(); };
   $$('[data-col]', m).forEach(c => c.onchange = () => { P.settings ||= {}; (P.settings.nodeCols ||= {})[c.dataset.col] = c.checked; apply(); });
+  $$('[data-apcol]', m).forEach(c => c.onchange = () => { P.settings ||= {}; (P.settings.nodeCols ||= {})[c.dataset.apcol] = c.checked; apply(); });
   $$('[data-preset]', m).forEach(b => b.onclick = () => {
     const pr = b.dataset.preset; P.settings ||= {};
     P.settings.nodeCols = Object.fromEntries(NODE_COLS.map(([k, , def]) => [k, pr === 'all' ? true : pr === 'min' ? k === 'ip' : def]));

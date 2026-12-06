@@ -86,8 +86,9 @@ function decideRogue(list, picks, ignoreRest, collect) {
 }
 
 function appChrome() {
-  $('#appBtns').innerHTML = `<button class="btn sm ${ui.tab === 'creds' ? 'on' : ''}" id="btnCreds" title="Saved logins: see, change or delete them, and which devices use them">🔑 Credentials</button> <button class="btn sm" id="btnData" title="Open the folder where projects, collected output, scans and logs are saved">Data folder</button> <button class="btn sm ghost" id="btnQuit" title="Stop NETCOLLECT (also in the tray icon)">Quit</button>`;
+  $('#appBtns').innerHTML = `<button class="btn sm ${ui.tab === 'settings' ? 'on' : ''}" id="btnSettings" title="Appearance, themes, double-click, collecting and ping defaults">⚙ Settings</button> <button class="btn sm ${ui.tab === 'creds' ? 'on' : ''}" id="btnCreds" title="Saved logins: see, change or delete them, and which devices use them">🔑 Credentials</button> <button class="btn sm" id="btnData" title="Open the folder where projects, collected output, scans and logs are saved">Data folder</button> <button class="btn sm ghost" id="btnQuit" title="Stop NETCOLLECT (also in the tray icon)">Quit</button>`;
   $('#btnCreds').onclick = () => go('creds');
+  $('#btnSettings').onclick = () => go('settings');
   $('#btnData').onclick = () => api('/api/open', { what: 'data' }).catch(e => toast(esc(e.message), { err: true }));
   $('#btnQuit').onclick = async () => {
     if (JOB.cur && JOB.snap?.state === 'running' && !await confirmBox('Quit', 'A job is still running. Quit anyway?', 'Quit', true)) return;
@@ -426,13 +427,13 @@ async function importPending() {
 /* ---------- Collect tab: collector + file import ---------- */
 function renderCollectWithImport(pg) {
   renderCollect(pg);
-  const d = document.createElement('details'); d.className = 'card'; d.id = 'impDet'; d.style.marginTop = '16px';
-  if (ui.impOpen) d.open = true;
-  d.innerHTML = `<summary style="cursor:pointer;font-weight:650">Import files &amp; SecureCRT output <span class="muted" style="font-weight:400">– collected .txt/.log files, pasted logs, scan CSV, previous runs</span></summary><div id="impBox" style="margin-top:12px"></div>`;
-  pg.appendChild(d);
-  d.ontoggle = () => { ui.impOpen = d.open; };
-  renderImport($('#impBox'));
-  if (ui.impOpen && !ui._impScrolled) { ui._impScrolled = true; setTimeout(() => d.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50); }
+  const c = document.createElement('div'); c.className = 'card'; c.id = 'impCard'; c.style.marginTop = '16px';
+  c.innerHTML = `<h3 style="margin-top:0">Import files</h3>
+    <p class="muted" style="margin-top:0;font-size:12.5px">Add switch output collected another way (.txt / .log, e.g. from SecureCRT – one or more switches per file), or open a saved project (.json). You can also drop files anywhere on this window.</p>
+    <div class="row" style="gap:8px"><button class="btn" id="impFiles">📄 Choose output files…</button><button class="btn" id="impProj">📁 Open project file…</button></div>`;
+  pg.appendChild(c);
+  $('#impFiles').onclick = () => $('#fileLogs').click();
+  $('#impProj').onclick = () => $('#fileProject').click();
 }
 
 /* ---------- ping (ICMP echo from this PC, read-only) ---------- */
