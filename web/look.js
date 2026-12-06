@@ -159,7 +159,7 @@ function apNodeSvg(S, isSel) {
 }
 
 /* ---------- topology layouts: each layout keeps its own positions per site ---------- */
-const LAYOUTS = [['free', 'Free (your own)'], ['tree', 'STP tree'], ['ltr', 'Root on the left'], ['radial', 'Radial from root'], ['layers', 'Layers by role'], ['organic', 'Organic'], ['grid', 'Grid']];
+const LAYOUTS = [['schematic', 'Schematic (STP tree, regions)'], ['tree', 'STP tree'], ['ltr', 'Root on the left'], ['radial', 'Radial from root'], ['layers', 'Layers by role'], ['organic', 'Organic'], ['grid', 'Grid']];
 function layoutGaps(sws) { return { gx: Math.max(225, Math.max(...sws.map(nodeW)) + 40), gy: Math.max(165, Math.max(...sws.map(nodeH)) + 100) }; }
 function computeTree(sws) {
   const pos = {}; const { depth, start } = depthMap(); const levels = {};
@@ -265,30 +265,33 @@ function computeGrid(sws) {
   list.forEach((s, i) => { pos[s.id] = { x: (i % cols) * gx, y: Math.floor(i / cols) * gy * 0.8 }; });
   return pos;
 }
-const computeLayout = (mode, sws) => ({ ltr: computeLtr, tree: computeTree, radial: computeRadial, layers: computeLayers, organic: computeOrganic, grid: computeGrid })[mode]?.(sws) || {};
+const computeLayout = (mode, sws) => ({ schematic: computeSchematic, ltr: computeLtr, tree: computeTree, radial: computeRadial, layers: computeLayers, organic: computeOrganic, grid: computeGrid })[mode]?.(sws) || {};
 const LAYOUT_V = { organic: 2 };   // bump to recalculate a layout type after its algorithm changed
+const layoutMode = (s = site()) => { const m = s.layoutMode; return !m || m === 'free' ? 'tree' : m; };
 function rememberLayout(s) {
-  s.layouts ||= {}; const cur = s.layoutMode || 'free';
+  s.layouts ||= {}; if (s.layoutMode === 'free' || !s.layoutMode) s.layoutMode = 'tree'; const cur = s.layoutMode;
   s.layouts[cur] = { v: LAYOUT_V[cur] || 1, pos: Object.fromEntries(siteSw(s.id).map(d => [d.id, [d.x, d.y]])), bend: Object.fromEntries(P.links.filter(l => l.siteId === s.id && l.bend).map(l => [l.id, l.bend])) };
 }
 function switchLayout(mode) {
-  const s = site(); if ((s.layoutMode || 'free') === mode) return;
+  const s = site(); if (layoutMode(s) === mode) return;
   rememberLayout(s); s.layoutMode = mode;
   const L0 = s.layouts[mode]; const L = L0 && (L0.v || 1) === (LAYOUT_V[mode] || 1) ? L0 : null; const sws = siteSw();
   const missing = !L || sws.some(d => !L.pos?.[d.id]);
-  const calc = missing && mode !== 'free' ? computeLayout(mode, sws) : null;
+  const calc = missing ? computeLayout(mode, sws) : null;
   for (const d of sws) { const p = L?.pos?.[d.id]; if (p) { d.x = p[0]; d.y = p[1]; } else if (calc?.[d.id]) { d.x = calc[d.id].x; d.y = calc[d.id].y; } }
+  if (calc && !L) resolveOverlaps(sws.filter(d => !schemHidden(d)));
   for (const l of P.links) if (l.siteId === s.id) l.bend = L?.bend?.[l.id] || null;
   save(); renderTopology($('#main')); fit();
 }
 function rearrange() {
-  const s = site(), mode = s.layoutMode || 'free';
-  if (mode === 'free') return autoLayout();
+  const s = site(), mode = layoutMode(s); s.layoutMode = mode;
   const sws = siteSw(); const before = sws.map(d => [d.id, d.x, d.y]);
   const pos = computeLayout(mode, sws);
   for (const d of sws) if (pos[d.id]) { d.x = pos[d.id].x; d.y = pos[d.id].y; }
+  // nothing may overlap after re-arranging: devices, their text and badges
+  resolveOverlaps(sws.filter(d => !schemHidden(d)));
   for (const l of P.links) if (l.siteId === s.id) l.bend = null;
-  save(); drawTopo(); fit();
+  save(); drawTopo(); fit(); updateLayoutBar();
   toast(`Re-arranged (${LAYOUTS.find(x => x[0] === mode)[1]}).`, { action: 'Undo', onAction: () => { for (const [id, x, y] of before) { const d = swById(id); if (d) { d.x = x; d.y = y; } } save(); drawTopo(); } });
 }
 function copyLayoutToFree() {
@@ -311,7 +314,7 @@ function scanLearn(sw) {
 /* ---------- find a device on the topology ---------- */
 function findMatches(q) {
   q = q.trim().toLowerCase(); if (!q) return [];
-  const hit = s => [s.hostname, s.ip, devSerial(s), s.model, modelName(s), devMac(s), s.notes].filter(Boolean).join(' ').toLowerCase();
+  const hit = s => [s.hostname, s.ip, devSerial(s), s.model, modelName(s), devMac(s), s.notes, s.data?.location, ...(s.tags || []).map(t => t.t)].filter(Boolean).join(' ').toLowerCase();
   const list = P.switches.filter(s => hit(s).includes(q));
   return list.sort((a, b) => (a.siteId === site().id ? 0 : 1) - (b.siteId === site().id ? 0 : 1) || (a.hostname.toLowerCase().startsWith(q) ? 0 : 1) - (b.hostname.toLowerCase().startsWith(q) ? 0 : 1) || a.hostname.localeCompare(b.hostname));
 }
@@ -370,6 +373,37 @@ function tileIcon(kind, color, l3) {
   return { defs: g, svg: body + inner };
 }
 function nodeBadge(x, y, text, bg, title) { const w = text.length * 6.6 + 12; return `<g transform="translate(${x},${y})"><rect width="${w}" height="17" rx="8.5" fill="${bg}"/><text x="${w / 2}" y="12.5" text-anchor="middle" font-size="10" font-weight="800" fill="#0e1318">${esc(text)}</text>${title ? `<title>${esc(title)}</title>` : ''}</g>`; }
+/* which badges are shown – Columns ▾ › Badges */
+const BADGES = [['bTags', 'Type tags (STACK, L3, FIREWALL …)'], ['bCustom', 'Your own tags'], ['bRoot', 'ROOT'], ['bTc', 'Topology-change count'], ['bIf', 'Interface warnings ⚠'], ['bClock', 'Clock warning ⏱'], ['bPing', 'Ping dot'], ['bPorts', 'Port numbers on cables']];
+const badgeOn = k => setting('badges', {})[k] !== false;
+const TAG_COLORS = [['#4fb3e8', 'Blue'], ['#3fcf8e', 'Green'], ['#e3a83f', 'Orange'], ['#e5574f', 'Red'], ['#b79cf0', 'Purple'], ['#e5739f', 'Pink'], ['#c9d1da', 'Grey']];
+/** badges next to the icon: stack, type, custom tags */
+function nodeTags(S) {
+  const kind = S.kind || 'switch', st = S.data?.stack, mc = S.data?.mclag, out = [];
+  if (badgeOn('bTags')) {
+    if (st) out.push([`STACK ×${st.count}`, '#4fb3e8', `${st.tech}: members ${st.members.join(', ')}`]);
+    if (mc) out.push([`STACK · ${mc.type === 'Distributed trunking' ? 'DT' : mc.type}`, '#b79cf0', `${mc.type}${mc.role ? ' · ' + mc.role : ''}${mc.peerIp ? ' · keepalive peer ' + mc.peerIp : ''}${mc.isl ? ' · ISL ' + mc.isl : ''}`]);
+    if (kind === 'firewall') out.push(['FIREWALL', '#c2566b']); else if (kind === 'router') out.push(['ROUTER', '#a07be0']);
+    if (S.data?.l3?.isL3 && kind === 'switch') out.push(['L3', '#4c9be8', 'Layer 3: routes or IP interfaces besides management']);
+  }
+  if (badgeOn('bCustom')) for (const t of S.tags || []) out.push([t.t, t.c || '#c9d1da', 'Your tag – right-click the device to remove it']);
+  return out;
+}
+const tagW = t => t.length * 6.6 + 12;
+function tagsWidth(S) { return nodeTags(S).reduce((a, [t]) => a + tagW(t) + 4, 0); }
+/** stack drawn as several 1U switches on top of each other */
+function stackIcon(n, color) {
+  const W = ICON_W, rows = Math.min(n, 4), h = 10, gap = 2, total = rows * h + (rows - 1) * gap, y0 = (ICON_H - total) / 2 - 2;
+  const base = color || '#4f6d8c'; let o = '';
+  for (let i = 0; i < rows; i++) {
+    const y = y0 + i * (h + gap);
+    o += `<rect x="1" y="${y}" width="${W - 2}" height="${h}" rx="2" fill="${shade(base, 0.12 - i * 0.06)}" stroke="#4fb3e8" stroke-width="1.2"/>`;
+    for (let p = 0; p < 8; p++) o += `<rect x="${14 + p * 4.6}" y="${y + 3}" width="3" height="4" rx=".6" fill="#ffffff" opacity=".75"/>`;
+    o += `<text x="7" y="${y + 8}" text-anchor="middle" font-size="7.5" font-weight="800" fill="#ffffff">${i + 1}</text>`;
+  }
+  if (n > 4) o += `<text x="${W - 3}" y="${ICON_H + 1}" text-anchor="end" font-size="8" fill="#4fb3e8">+${n - 4}</text>`;
+  return o;
+}
 /** one device in the drawing (everything except compact access points) */
 function nodeSvg(S, o) {
   const { I, isRoot, isSel, fill, stroke, th } = o;
@@ -377,33 +411,35 @@ function nodeSvg(S, o) {
   const lines = nodeLines(S, I);
   const x = S.x - W / 2, y = S.y - H / 2, ix = (W - ICON_W) / 2;
   const st = S.data?.stack, mc = S.data?.mclag;
-  const ic = tileIcon(kind, kind === 'switch' ? VCOLOR[S.vendor || ''] : null, !!S.data?.l3?.isL3);
-  // stacked: copies of the tile behind (like stacked boxes); MC-LAG / VSX: small chain badge
-  const stackBack = st ? [2, 1].slice(0, Math.min(2, st.count - 1)).map(i => `<g transform="translate(${ix + i * 6},${-i * 6})" opacity="${0.55 + (2 - i) * 0.15}">${ic.svg}</g>`).join('') : '';
+  const vcol = kind === 'switch' ? VCOLOR[S.vendor || ''] : null;
+  const ic = tileIcon(kind, vcol, !!S.data?.l3?.isL3);
+  const iconSvg = st && kind === 'switch' ? stackIcon(st.count, vcol) : ic.svg;
   const right = [];
-  if (isRoot) right.push(['ROOT', '#e3a83f', 'Root bridge of ' + (o.instId || 'the instance')]);
-  if (I?.tcCount >= 1000) right.push([fmtK(I.tcCount), I.tcCount >= 10000 ? '#e5574f' : '#c98a2b', `${fmtN(I.tcCount)} topology changes`]);
-  const tags = [];
-  if (st) tags.push([`${st.tech === 'StackWise Virtual' ? 'SVL' : 'STACK'} ×${st.count}`, '#6fb3f2', `${st.tech}: members ${st.members.join(', ')}`]);
-  if (mc) tags.push([mc.type === 'Distributed trunking' ? 'DT' : mc.type.toUpperCase(), '#b79cf0', `${mc.type}${mc.role ? ' · ' + mc.role : ''}${mc.peerIp ? ' · keepalive peer ' + mc.peerIp : ''}${mc.isl ? ' · ISL ' + mc.isl : ''}`]);
-  if (kind === 'firewall') tags.push(['FIREWALL', '#c2566b']); else if (kind === 'router') tags.push(['ROUTER / GW', '#a07be0']);
-  if (S.rogue) tags.push(['UNKNOWN', '#e5574f']); else if (S.data?.l3?.isL3 && kind === 'switch') tags.push(['L3', '#4c9be8', 'Layer 3: routes or IP interfaces besides management']);
+  if (isRoot && badgeOn('bRoot')) right.push(['ROOT', '#e3a83f', 'Root bridge of ' + (o.instId || 'the instance')]);
+  if (I?.tcCount >= 1000 && badgeOn('bTc')) right.push([fmtK(I.tcCount), I.tcCount >= 10000 ? '#e5574f' : '#c98a2b', `${fmtN(I.tcCount)} topology changes`]);
   let rx = W + 6; const rightSvg = right.map(([t, c, ti]) => { rx -= t.length * 6.6 + 14; return nodeBadge(rx, LABEL_Y - 9, t, c, ti); }).join('');
-  let tx = ix + ICON_W + (st ? 14 : 4); const tagSvg = tags.map(([t, c, ti]) => { const s2 = nodeBadge(tx, 2, t, c, ti); tx += t.length * 6.6 + 16; return s2; }).join('');
-  const bad = ifBad(S), dr = driftInfo(S);
+  let tx = ix + ICON_W + 5; const tagSvg = nodeTags(S).map(([t, c, ti]) => { const s2 = nodeBadge(tx, 4, t, c, ti); tx += tagW(t) + 4; return s2; }).join('');
+  const bad = badgeOn('bIf') ? ifBad(S) : [], dr = badgeOn('bClock') ? driftInfo(S) : null;
+  // stacks and MC-LAG members get a coloured frame and a header line so they stand out
+  const frame = st ? '#4fb3e8' : mc ? '#b79cf0' : null;
+  const head = st ? `STACK · ${st.count} members (${st.tech})` : mc ? `STACK · ${mc.type}${mc.role ? ' ' + mc.role : ''}` : '';
+  const hy = head ? 15 : 0;
   return `<g class="nd" data-node="${S.id}" transform="translate(${x},${y})" style="cursor:${ui.linkMode ? 'crosshair' : 'pointer'}" ${findDim(S) ? 'opacity=".18"' : S.stub ? 'opacity=".85"' : ''}>
     <defs>${ic.defs}</defs>
-    <rect class="box" x="0" y="${LABEL_Y}" width="${W}" height="${H - LABEL_Y}" rx="7" fill="${fill}" stroke="${stroke}" stroke-width="${isSel || isRoot || S.rogue ? 2.2 : 1.2}" ${S.stub || S.rogue ? 'stroke-dasharray="5 4"' : ''}/>
-    ${stackBack}<g transform="translate(${ix},0)">${ic.svg}</g>
-    <text x="${W / 2}" y="${LABEL_Y + 18}" text-anchor="middle" font-size="12.5" font-weight="700" fill="${th.text}">${esc(lines[0])}</text>
-    ${lines.slice(1).map((l, i) => `<text x="${W / 2}" y="${LABEL_Y + 33 + i * 14}" text-anchor="middle" font-size="${i ? 10 : 10.5}" fill="${i ? th.sub2 : th.sub}">${esc(l)}</text>`).join('')}
+    ${frame ? `<rect x="-4" y="${LABEL_Y - 4}" width="${W + 8}" height="${H - LABEL_Y + 8}" rx="10" fill="none" stroke="${frame}" stroke-width="2" opacity=".85"/>` : ''}
+    <rect class="box" x="0" y="${LABEL_Y}" width="${W}" height="${H - LABEL_Y}" rx="7" fill="${fill}" stroke="${frame && !isSel ? frame : stroke}" stroke-width="${isSel || isRoot || frame ? 2.2 : 1.2}" ${S.stub ? 'stroke-dasharray="5 4"' : ''}/>
+    ${head ? `<path d="M0 ${LABEL_Y + 7}a7 7 0 0 1 7-7H${W - 7}a7 7 0 0 1 7 7V${LABEL_Y + hy}H0Z" fill="${frame}" opacity=".9"/><text x="${W / 2}" y="${LABEL_Y + 11}" text-anchor="middle" font-size="9.5" font-weight="800" fill="#0e1318">${esc(head)}</text>` : ''}
+    <g transform="translate(${ix},0)">${iconSvg}</g>
+    <text x="${W / 2}" y="${LABEL_Y + 18 + hy}" text-anchor="middle" font-size="12.5" font-weight="700" fill="${th.text}">${esc(lines[0])}</text>
+    ${lines.slice(1).map((l, i) => `<text x="${W / 2}" y="${LABEL_Y + 33 + hy + i * 14}" text-anchor="middle" font-size="${i ? 10 : 10.5}" fill="${i ? th.sub2 : th.sub}">${esc(l)}</text>`).join('')}
     ${tagSvg}${rightSvg}
     ${bad.length ? `<g transform="translate(-8,${LABEL_Y - 9})"><rect width="${String(bad.length).length * 7 + 26}" height="17" rx="8.5" fill="${bad.some(q => q.sev === 'crit') ? '#e5574f' : '#c98a2b'}"/><text x="${(String(bad.length).length * 7 + 26) / 2}" y="12.5" text-anchor="middle" font-size="10" font-weight="800" fill="#0e1318">⚠ ${bad.length}</text><title>${bad.length} interface(s) need attention</title></g>` : ''}
-    ${S.ip && PING[S.ip] ? `<circle cx="${W - 10}" cy="${H - 10}" r="4.5" fill="${PING[S.ip].ms >= 0 ? '#3fcf8e' : '#e5574f'}" stroke="${th.canvas}" stroke-width="1.5"><title>${PING[S.ip].ms >= 0 ? 'Ping ' + PING[S.ip].ms + ' ms' : 'No ping reply'} (${new Date(PING[S.ip].t).toLocaleTimeString()})</title></circle>` : ''}
+    ${badgeOn('bPing') && S.ip && PING[S.ip] ? `<circle cx="${W - 10}" cy="${H - 10}" r="4.5" fill="${PING[S.ip].ms >= 0 ? '#3fcf8e' : '#e5574f'}" stroke="${th.canvas}" stroke-width="1.5"><title>${PING[S.ip].ms >= 0 ? 'Ping ' + PING[S.ip].ms + ' ms' : 'No ping reply'} (${new Date(PING[S.ip].t).toLocaleTimeString()})</title></circle>` : ''}
     ${dr?.bad ? `<g transform="translate(-8,${H - 9})"><rect width="58" height="17" rx="8.5" fill="#e5574f"/><text x="29" y="12.5" text-anchor="middle" font-size="10" font-weight="800" fill="#0e1318">⏱ CLOCK</text><title>Clock is ${fmtSec(dr.sec).trim()} off</title></g>` : ''}
-    <title>${esc(S.hostname)}${S.ip ? '\n' + esc(S.ip) : ''}${st ? `\n${st.tech}: ${st.count} members` : ''}${mc ? `\n${mc.type}${mc.role ? ' ' + mc.role : ''}${mcPeer(S) ? ' · peer ' + mcPeer(S).hostname : ''}` : ''}${I ? `\nRoot port: ${I.rootPort || (isRoot ? '(root)' : '–')}\nTC: ${fmtN(I.tcCount)}` : ''}${S.ip && setting('dblClick', 'ssh') === 'ssh' ? '\nDouble-click to open an SSH session' : ''}</title>
+    <title>${esc(S.hostname)}${S.ip ? '\n' + esc(S.ip) : ''}${st ? `\nStack (${st.tech}): ${st.count} members` : ''}${mc ? `\nStack (${mc.type}${mc.role ? ' ' + mc.role : ''})${mcPeer(S) ? ' with ' + mcPeer(S).hostname : ''}` : ''}${I ? `\nRoot port: ${I.rootPort || (isRoot ? '(root)' : '–')}\nTC: ${fmtN(I.tcCount)}` : ''}${S.ip && setting('dblClick', 'ssh') === 'ssh' ? '\nDouble-click to open an SSH session' : ''}</title>
   </g>`;
 }
+const stackHead = S => S.data?.stack || S.data?.mclag ? 15 : 0;
 /** MC-LAG / VSX peer of a device in the same site (keepalive IP, management IP or LLDP on the ISL) */
 function mcPeer(S) {
   const mc = S.data?.mclag; if (!mc) return null;
@@ -423,8 +459,10 @@ function pairOutlines(sws) {
     const b = [S, P2].map(d => [d.x - nodeW(d) / 2, d.y - nodeH(d) / 2, d.x + nodeW(d) / 2, d.y + nodeH(d) / 2]);
     const x0 = Math.min(b[0][0], b[1][0]) - 16, y0 = Math.min(b[0][1], b[1][1]) - 26, x1 = Math.max(b[0][2], b[1][2]) + 16, y1 = Math.max(b[0][3], b[1][3]) + 14;
     const t = S.data.mclag.type;
-    out += `<g class="pairbox" pointer-events="none"><rect x="${x0}" y="${y0}" width="${x1 - x0}" height="${y1 - y0}" rx="14" fill="#b79cf0" fill-opacity=".06" stroke="#b79cf0" stroke-opacity=".7" stroke-width="1.5" stroke-dasharray="7 5"/>
-      <text x="${x0 + 12}" y="${y0 + 14}" font-size="10.5" font-weight="700" fill="#b79cf0">${esc(t === 'VSX' ? 'VSX pair' : t === 'vPC' ? 'vPC pair' + (S.data.mclag.domain ? ' · domain ' + S.data.mclag.domain : '') : t === 'Distributed trunking' ? 'Distributed trunking pair' : 'MC-LAG pair')}</text></g>`;
+    const label = `STACK · ${t === 'Distributed trunking' ? 'distributed trunking' : t}${t === 'vPC' && S.data.mclag.domain ? ' domain ' + S.data.mclag.domain : ''} pair`;
+    out += `<g class="pairbox" pointer-events="none"><rect x="${x0}" y="${y0 - 8}" width="${x1 - x0}" height="${y1 - y0 + 8}" rx="14" fill="#b79cf0" fill-opacity=".10" stroke="#b79cf0" stroke-width="2.4"/>
+      <rect x="${x0 + 12}" y="${y0 - 18}" width="${label.length * 6.8 + 16}" height="20" rx="10" fill="#b79cf0"/>
+      <text x="${x0 + 20}" y="${y0 - 4}" font-size="11" font-weight="800" fill="#0e1318">${esc(label)}</text></g>`;
   }
   return out;
 }
@@ -472,6 +510,7 @@ function projectForSave() {
     links: P.links.map(l => { if (!dirty.has(l.siteId)) return l; const sn = LAYOUT_SNAP[l.siteId]; return l.id in sn.bend ? { ...l, bend: sn.bend[l.id] } : l; }) };
 }
 function updateLayoutBar(dirty) {
+  const ss = $('#saveState'); if (ss && ss.style.color !== 'var(--red)') setSaveState('Saved to data folder');
   const el = $('#layoutBar'); if (!el) return;
   dirty ||= new Set(P.sites.filter(layoutDirty).map(s => s.id));
   const here = dirty.has(site().id), others = [...dirty].filter(i => i !== site().id).length;
@@ -518,3 +557,181 @@ document.addEventListener('contextmenu', e => {
     { key: 'del', label: 'Delete site…', cls: 'danger', fn: () => { open(); deleteSite(); } },
   ], s.name);
 });
+
+
+/* ---------- nothing overlaps after re-arranging ---------- */
+function resolveOverlaps(list, pad = schemOn() ? 6 : 26) {
+  const B = list.map(s => ({ s, w: nodeW(s) + pad + (apCompact(s) ? 30 : 0), h: nodeH(s) + pad + (apCompact(s) ? apLabelLines(s).length * 13 : 0) }));
+  for (let it = 0; it < 400; it++) {
+    let moved = false;
+    B.sort((a, b) => a.s.x - b.s.x);
+    for (let i = 0; i < B.length; i++) for (let j = i + 1; j < B.length; j++) {
+      const a = B[i], b = B[j]; const dx = b.s.x - a.s.x, ox = (a.w + b.w) / 2 - Math.abs(dx);
+      if (ox <= 0) break;
+      const dy = b.s.y - a.s.y, oy = (a.h + b.h) / 2 - Math.abs(dy);
+      if (oy <= 0) continue;
+      if (ox < oy) { const m = ox / 2 + 1, sg = dx >= 0 ? 1 : -1; a.s.x -= sg * m; b.s.x += sg * m; }
+      else { const m = oy / 2 + 1, sg = dy >= 0 ? 1 : -1; a.s.y -= sg * m; b.s.y += sg * m; }
+      moved = true;
+    }
+    if (!moved) break;
+  }
+  for (const b of B) { b.s.x = Math.round(b.s.x); b.s.y = Math.round(b.s.y); }
+}
+
+/* ---------- your own tags ---------- */
+function tagDialog(S) {
+  modal({ title: `Add a tag to ${S.hostname}`, body: `<div class="form"><label>Tag</label><input type="text" id="tgT" maxlength="24" placeholder="e.g. CORE, UPS, Hall 43" autocomplete="off">
+    <label>Colour</label><div class="row" style="gap:6px">${TAG_COLORS.map(([c, n], i) => `<label title="${n}" style="display:flex;align-items:center;gap:3px"><input type="radio" name="tgC" value="${c}" ${i === 0 ? 'checked' : ''}><span style="width:16px;height:16px;border-radius:50%;background:${c};display:inline-block"></span></label>`).join('')}</div>
+    <label>Apply to</label><select id="tgWho"><option value="one">${esc(S.hostname)}</option>${ui.multi.size > 1 ? `<option value="sel">All ${ui.multi.size} selected devices</option>` : ''}</select></div>`,
+    buttons: [{ label: 'Cancel' }, { label: 'Add tag', cls: 'primary', onClick: bg => {
+      const t = $('#tgT', bg).value.trim().toUpperCase(); if (!t) { toast('Write a tag first.', { err: true }); return false; }
+      const c = ($('input[name=tgC]:checked', bg) || {}).value || '#4fb3e8';
+      const list = $('#tgWho', bg).value === 'sel' ? multiList() : [S];
+      for (const d of list) { d.tags ||= []; if (!d.tags.some(x => x.t === t)) d.tags.push({ t, c }); }
+      save(); drawTopo(); renderPanel(); toast(`Tag “${esc(t)}” added to ${list.length} device(s).`);
+    } }] });
+  setTimeout(() => $('#tgT')?.focus(), 30);
+}
+function removeTag(S, t) { S.tags = (S.tags || []).filter(x => x.t !== t); save(); drawTopo(); renderPanel(); }
+
+/* ---------- Schematic view: STP tree from the left, region colours, blocked paths ---------- */
+const REGION_COLORS = ['#4c9be8', '#e5739f', '#e3a83f', '#3fcf8e', '#b79cf0', '#5fc4d8', '#d98b4a', '#9fb3c8'];
+const schemOn = () => layoutMode() === 'schematic';
+const schemHidden = S => schemOn() && S.kind === 'ap';
+function regionKey(S) {
+  const r = S.data?.region; const p = (S.data?.stp?.protocol || S.data?.stpMode || '').toUpperCase();
+  if (r?.name) return `${r.name} · rev ${r.revision ?? '?'}`;
+  if (!S.data) return 'not collected';
+  return p ? (p.includes('MST') ? 'MSTP (no region name)' : p) : 'no STP data';
+}
+function regionColors() {
+  const keys = [...new Set(siteSw().filter(s => !schemHidden(s)).map(regionKey))].sort((a, b) => (a === 'not collected') - (b === 'not collected') || a.localeCompare(b));
+  return Object.fromEntries(keys.map((k, i) => [k, k === 'not collected' ? '#5f6f80' : REGION_COLORS[i % REGION_COLORS.length]]));
+}
+const schemW = S => Math.max(132, Math.round(Math.max(S.hostname.length * 6.9, schemSub(S).length * 5.4) + 26));
+const SCHEM_H = 30;
+function schemSub(S) { return S.data?.location || (S.role && S.role !== 'other' ? S.role : '') || S.ip || (S.kind && S.kind !== 'switch' ? S.kind : ''); }
+/** parent of every device in the active STP tree: the neighbour on its root port, otherwise the first hop towards the root */
+function stpTree(sws) {
+  const id = curInst(); const parent = {}, ports = {};
+  const { start } = depthMap();
+  for (const S of sws) {
+    const I = inst(S, id); const rp = I?.rootPort; if (!rp || !I || isRootSw(S, id)) continue;
+    const l = siteLinks().find(l => (l.a.sw === S.id && samePort(l.a.port, rp)) || (l.b.sw === S.id && samePort(l.b.port, rp)));
+    if (!l) continue;
+    const me = l.a.sw === S.id ? l.a : l.b, other = l.a.sw === S.id ? l.b : l.a;
+    if (sws.some(x => x.id === other.sw)) { parent[S.id] = other.sw; ports[S.id] = { link: l.id, mine: me.port, theirs: other.port }; }
+  }
+  // devices without STP data: breadth-first from what is already in the tree
+  const inTree = new Set([...(start ? [start.id] : []), ...Object.keys(parent), ...Object.values(parent)]);
+  const queue = [...inTree];
+  while (queue.length) {
+    const c = queue.shift();
+    for (const n of neighborsOf(c)) {
+      const o = n.other.sw; if (inTree.has(o) || !sws.some(x => x.id === o)) continue;
+      parent[o] = c; ports[o] = { link: n.l.id, mine: n.other.port, theirs: n.me.port }; inTree.add(o); queue.push(o);
+    }
+  }
+  return { parent, ports, root: start };
+}
+function computeSchematic(sws) {
+  const vis = sws.filter(s => s.kind !== 'ap');
+  const { parent, root } = stpTree(vis);
+  // MC-LAG / VSX peers of a root sit next to it in the first column (their link is the ISL, not a branch)
+  for (const s of vis) { const p = parent[s.id]; if (p && mcPeer(s)?.id === p && !parent[p]) delete parent[s.id]; }
+  const kids = {}; for (const [c, p] of Object.entries(parent)) (kids[p] ||= []).push(c);
+  const byId = Object.fromEntries(vis.map(s => [s.id, s]));
+  let roots = vis.filter(s => !parent[s.id]).sort((a, b) => (a === root ? -1 : b === root ? 1 : (kids[b.id]?.length || 0) - (kids[a.id]?.length || 0) || a.hostname.localeCompare(b.hostname)));
+  // keep MC-LAG pairs together
+  const ord = []; for (const r of roots) { if (ord.includes(r)) continue; ord.push(r); const pe = mcPeer(r); if (pe && roots.includes(pe) && !ord.includes(pe)) ord.push(pe); } roots = ord;
+  const colW = Math.max(...vis.map(schemW)) + 46, rowH = SCHEM_H + 10;
+  const pos = {}; let row = 0;
+  const place = (id, depth, seen) => {
+    if (seen.has(id)) return; seen.add(id);
+    const ch = (kids[id] || []).map(k => byId[k]).filter(Boolean).sort((a, b) => (kids[b.id]?.length ? 1 : 0) - (kids[a.id]?.length ? 1 : 0) || a.hostname.localeCompare(b.hostname));
+    pos[id] = { x: depth * colW, y: row * rowH };
+    if (!ch.length) { row++; return; }
+    for (const c of ch) place(c.id, depth + 1, seen);
+  };
+  const seen = new Set();
+  for (const r of roots) { place(r.id, 0, seen); row += 0.6; }
+  // access points are hidden in this view: keep them next to their switch
+  for (const s of sws) if (s.kind === 'ap') { const n = neighborsOf(s.id)[0]; const p = n && pos[n.other.sw]; pos[s.id] = p ? { x: p.x + 60, y: p.y + 20 } : { x: 0, y: row * rowH }; }
+  return pos;
+}
+function drawSchematic() {
+  const s = site(), id = curInst(), sel = ui.sel, th = TH();
+  const sws = siteSw().filter(x => !schemHidden(x));
+  const RC = regionColors();
+  const { parent, ports } = stpTree(sws);
+  for (const x of sws) { const p = parent[x.id]; if (p && mcPeer(x)?.id === p && !parent[p]) { delete parent[x.id]; delete ports[x.id]; } }
+  const treeLinks = new Set(Object.values(ports).map(p => p.link));
+  let L = '', E = '', N = '';
+  const box = S => ({ l: S.x - schemW(S) / 2, r: S.x + schemW(S) / 2, t: S.y - SCHEM_H / 2, b: S.y + SCHEM_H / 2 });
+  // tree: elbow lines from the parent's right side to the child's left side
+  for (const [c, p] of Object.entries(parent)) {
+    const C = swById(c), Pp = swById(p); if (!C || !Pp) continue;
+    const a = box(Pp), b = box(C);
+    const xm = b.l - 16 > a.r ? b.l - 16 : (a.r + b.l) / 2;
+    const col = C.data ? RC[regionKey(C)] : '#6b7785';
+    const pi = ports[c]; const isSel = sel?.type === 'link' && sel.id === pi.link;
+    const d = b.l > a.r ? `M${a.r} ${Pp.y}H${xm}V${C.y}H${b.l}` : `M${Pp.x} ${a.b}V${(a.b + b.t) / 2}H${C.x}V${b.t}`;
+    L += `<g class="lkg ${isSel ? 'sel' : ''}" data-link="${pi.link}"><path d="${d}" stroke="transparent" stroke-width="10" fill="none"/><path d="${d}" stroke="${isSel ? '#ffffff' : col}" stroke-opacity="${isSel ? 1 : .8}" stroke-width="${isSel ? 2.4 : 1.6}" fill="none"/></g>`;
+    if (ui.showPorts && badgeOn('bPorts') && (pi.mine || pi.theirs) && b.l > a.r) E += `<text x="${b.l - 20}" y="${C.y - 4}" text-anchor="end" font-size="9" fill="${th.sub}" style="paint-order:stroke;stroke:${th.canvas};stroke-width:3px">${esc([pi.mine, pi.theirs].filter(Boolean).join(' → port '))}</text>`;
+  }
+  // other cables: blocked = red dashed with ✕, others = thin grey dashed
+  for (const l of siteLinks()) {
+    if (treeLinks.has(l.id)) continue;
+    const A = swById(l.a.sw), B = swById(l.b.sw); if (!A || !B || schemHidden(A) || schemHidden(B)) continue;
+    const pa = stpPort(A, l.a.port, id), pb = stpPort(B, l.b.port, id);
+    const blk = [[A, pa, l.a.port], [B, pb, l.b.port]].find(([, p]) => p && (['Alternate', 'Backup'].includes(p.role) || ['Blocking', 'Broken'].includes(p.state)));
+    if (!blk && setting('hideBlocked', false)) continue;
+    const a = box(A), b = box(B);
+    const ax = A.x <= B.x ? a.r : a.l, bx = A.x <= B.x ? b.l : b.r;
+    const cx1 = ax + (A.x <= B.x ? 60 : -60), cx2 = bx + (A.x <= B.x ? -60 : 60);
+    const d = `M${ax} ${A.y}C${cx1} ${A.y} ${cx2} ${B.y} ${bx} ${B.y}`;
+    const isSel = sel?.type === 'link' && sel.id === l.id;
+    if (mcPeer(A)?.id === B.id) {   // inter-switch link of a stack pair
+      const top = A.y < B.y ? A : B, bot = top === A ? B : A, x = Math.min(box(A).l, box(B).l) + 14;
+      const d2 = `M${x} ${box(top).b}V${box(bot).t}`;
+      L += `<g class="lkg ${isSel ? 'sel' : ''}" data-link="${l.id}"><path d="${d2}" stroke="transparent" stroke-width="10"/><path d="${d2}" stroke="#b79cf0" stroke-width="4" stroke-opacity=".9"/><path d="${d2}" stroke="${th.canvas}" stroke-width="1.4"/><title>Stack link (ISL) ${esc(A.hostname)} ↔ ${esc(B.hostname)}</title></g>`;
+      E += `<text x="${x + 8}" y="${(box(top).b + box(bot).t) / 2 + 3}" font-size="9" font-weight="700" fill="#b79cf0">ISL</text>`;
+      continue;
+    }
+    const col = blk ? '#e5574f' : '#7d8a98';
+    L += `<g class="lkg ${isSel ? 'sel' : ''}" data-link="${l.id}"><path d="${d}" stroke="transparent" stroke-width="10" fill="none"/><path d="${d}" stroke="${isSel ? '#ffffff' : col}" stroke-width="${blk ? 1.6 : 1.1}" stroke-dasharray="${blk ? '6 5' : '3 4'}" fill="none" opacity="${blk ? .95 : .6}"/>
+      <title>${esc(A.hostname)} ${esc(l.a.port || '')} ↔ ${esc(B.hostname)} ${esc(l.b.port || '')}${blk ? `\nBlocked on ${blk[0].hostname} port ${blk[2]} (${blk[1].role}/${blk[1].state}) – alternate path` : '\nNot part of the active tree for ' + id}</title></g>`;
+    if (blk) {
+      const [S2, , port] = blk; const bb = box(S2); const ex = S2 === A ? ax : bx, ey = S2.y, dir = (S2 === A ? cx1 : cx2) > ex ? 1 : -1;
+      const mx = ex + dir * 16;
+      E += `<g><text x="${mx}" y="${ey + 4}" text-anchor="middle" font-size="13" font-weight="900" fill="#e5574f">✕</text><text x="${mx + dir * 10}" y="${ey - 7}" text-anchor="${dir > 0 ? 'start' : 'end'}" font-size="9" font-weight="700" fill="#e5574f" style="paint-order:stroke;stroke:${th.canvas};stroke-width:3px">blocked · ${esc(port)}</text></g>`;
+    }
+  }
+  // cards
+  for (const S of sws) {
+    const W = schemW(S), x = S.x - W / 2, y = S.y - SCHEM_H / 2;
+    const col = S.data ? RC[regionKey(S)] : '#5f6f80';
+    const isSel = (sel?.type === 'sw' && sel.id === S.id) || ui.multi.has(S.id) || ui.linkFrom === S.id;
+    const isRoot = isRootSw(S, id);
+    const bad = ifBad(S), crit = bad.some(q => q.sev === 'crit') || driftInfo(S)?.bad;
+    const st = S.data?.stack, mc = S.data?.mclag;
+    const name = S.hostname, sub = schemSub(S);
+    const tags = nodeTags(S).filter(([t]) => !/^STACK/.test(t));
+    N += `<g class="nd" data-node="${S.id}" transform="translate(${x},${y})" style="cursor:pointer" ${findDim(S) ? 'opacity=".18"' : ''}>
+      ${st || mc ? `<rect x="3" y="-3" width="${W}" height="${SCHEM_H}" rx="4" fill="${th.node}" stroke="${st ? '#4fb3e8' : '#b79cf0'}" stroke-width="1.2"/>` : ''}
+      <rect class="box" width="${W}" height="${SCHEM_H}" rx="4" fill="${isRoot ? th.root : th.node}" stroke="${isSel ? '#ffffff' : col}" stroke-width="${isSel ? 2.4 : isRoot ? 2 : 1.4}" ${S.stub ? 'stroke-dasharray="4 3"' : ''}/>
+      <rect width="4" height="${SCHEM_H}" rx="2" fill="${col}"/>
+      <text x="10" y="12.5" font-size="10.5" font-weight="700" fill="${th.text}">${esc(name)}${st ? ` <tspan fill="#4fb3e8" font-size="9">STACK ×${st.count}</tspan>` : mc ? ` <tspan fill="#b79cf0" font-size="9">STACK · ${esc(mc.type)}</tspan>` : ''}${isRoot ? ' <tspan fill="#e3a83f" font-size="9">ROOT</tspan>' : ''}</text>
+      <text x="10" y="24" font-size="8.8" fill="${th.sub}">${esc(sub)}${tags.length ? '  ' + tags.map(([t]) => '#' + t).join(' ') : ''}</text>
+      ${bad.length || crit ? `<circle cx="${W - 6}" cy="6" r="3.6" fill="${crit ? '#e5574f' : '#e3a83f'}"><title>${bad.length} interface(s) need attention</title></circle>` : ''}
+      <title>${esc(name)}${S.ip ? '\n' + esc(S.ip) : ''}\nRegion: ${esc(regionKey(S))}${I_txt(S, id)}</title></g>`;
+  }
+  $('#glinks').innerHTML = L; $('#gend').innerHTML = E; $('#gnodes').innerHTML = N;
+  const lg = $('#legend');
+  if (lg) lg.innerHTML = `<b style="margin-right:6px">Regions</b>${Object.entries(RC).map(([k, c]) => `<span style="display:inline-flex;align-items:center;gap:4px;margin-right:10px"><span style="width:10px;height:10px;border-radius:2px;background:${c}"></span>${esc(k)}</span>`).join('')}
+    <span style="margin-left:6px"><span style="color:#e5574f;font-weight:800">✕ - - -</span> blocked / alternate path</span><span style="margin-left:10px;color:#7d8a98">· · · other cable</span><span class="muted" style="margin-left:10px">Instance ${esc(id)}</span>`;
+}
+function isRootSw(S, id = curInst()) { return rootInfo(S.siteId, id).sw?.id === S.id; }
+const samePort = (a, b) => normPort(a) === normPort(b);
+function I_txt(S, id) { const I = inst(S, id); return I ? `\nRoot port: ${I.rootPort || '(root)'} · TC ${fmtN(I.tcCount)}` : ''; }

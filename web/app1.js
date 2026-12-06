@@ -45,12 +45,15 @@ function nodeLines(S, I) {
   if ((col('notes') || (S.kind && S.kind !== 'switch')) && S.notes) lines.push(S.notes);
   return lines.filter((l, i) => i === 0 || l);
 }
-const nodeH = S => apCompact(S) ? 36 : LABEL_Y + 26 + (nodeLines(S, inst(S)).length - 1) * 14;
+const nodeH = S => schemOn() ? SCHEM_H : apCompact(S) ? 36 : LABEL_Y + 26 + stackHead(S) + (nodeLines(S, inst(S)).length - 1) * 14;
 // width grows with the text so names are never cut off
 function nodeW(S) {
+  if (schemOn()) return schemW(S);
   if (apCompact(S)) return 36;
   const L = nodeLines(S, inst(S));
-  return Math.max(132, Math.round(Math.max(L[0].length * 7.9, ...L.slice(1).map(l => l.length * 6.0)) + 26));
+  const st = S.data?.stack, mc = S.data?.mclag; const headW = st || mc ? 210 : 0;
+  // wide enough for the text, the stack header and the tags right of the icon
+  return Math.max(132, headW, Math.round(Math.max(L[0].length * 7.9, ...L.slice(1).map(l => l.length * 6.0)) + 26), ICON_W + 2 * (tagsWidth(S) + 8));
 }
 
 const fmtN = n => n == null ? '–' : Number(n).toLocaleString('en-US');
@@ -92,7 +95,14 @@ function save(now) {
   };
   if (now) doit(); else { setSaveState('Saving…'); saveTimer = setTimeout(doit, 400); }
 }
-function setSaveState(t, bad) { const el = $('#saveState'); if (el) { el.textContent = t; el.style.color = bad ? 'var(--red)' : ''; } }
+function setSaveState(t, bad) {
+  const el = $('#saveState'); if (!el) return;
+  // layout changes are saved by hand - say so instead of "Saved"
+  const lay = !bad && typeof layoutDirty === 'function' && P.sites.some(layoutDirty);
+  el.textContent = lay ? '● Layout not saved – press 💾 Save layout' : t;
+  el.style.color = bad ? 'var(--red)' : lay ? 'var(--amber)' : '';
+  el.style.fontWeight = lay ? '650' : '';
+}
 
 const site = () => P.sites.find(s => s.id === P.activeSiteId) || P.sites[0];
 const siteSw = (sid = site().id) => P.switches.filter(s => s.siteId === sid);
@@ -199,7 +209,7 @@ function relink(sid = site().id) {
       upsertLink(sid, sw.id, n.local, t.id, remote, guess ? 'guess' : 'lldp');
     }
   }
-  linkGateways(sid);
+  dropGatewayGuesses(sid);
   // dedupe: identical endpoints
   const seen = new Set();
   P.links = P.links.filter(l => { if (l.siteId !== sid) return true; const k = (l.src === 'l3' ? 'l3:' : '') + linkKey(l.a.sw, l.a.port, l.b.sw, l.b.port); if (seen.has(k)) return false; seen.add(k); return true; });
@@ -242,7 +252,6 @@ function classifyNeighbor(sw, n, sid) {
   if (looksLikeSwitchNeighbor(sw, n)) return 'switch';
   const caps = n.caps || '';
   if (RTR_RX.test(txt) || (/\b(R|Router)\b/i.test(caps) && !/\b(B|Bridge)\b/i.test(caps)) || (/^[A-Z]+$/.test(caps) && caps.includes('R') && !caps.includes('B'))) return 'router';
-  if (n.mgmt && (/\.1$/.test(n.mgmt) || defaultGateways(sid).has(n.mgmt))) return 'router';   // .1 is usually the gateway
   return null;
 }
 function createDevice(sid, n, near, kind) {
@@ -256,8 +265,13 @@ function createDevice(sid, n, near, kind) {
   P.switches.push(d);
   return d;
 }
-/** default gateways from switch configs / routing tables become router nodes; if a gateway has no cable, draw a dotted L3 line */
-function linkGateways(sid) {
+/** gateway guessing (".1" / default gateway nodes and dotted L3 lines) was removed - clean up what older versions added */
+function dropGatewayGuesses(sid) {
+  P.links = P.links.filter(l => !(l.siteId === sid && l.src === 'l3'));
+  const linked = new Set(P.links.flatMap(l => [l.a.sw, l.b.sw]));
+  P.switches = P.switches.filter(s => !(s.siteId === sid && !s.data && /^Gateway \d/.test(s.hostname || '') && !linked.has(s.id)));
+}
+function linkGateways_removed(sid) {
   const users = {};
   for (const s of siteSw(sid)) { const g = s.data?.l3?.defaultGw; if (g) (users[g] ||= []).push(s); }
   for (const [gip, list] of Object.entries(users)) {
@@ -548,7 +562,7 @@ function analyze(sid = site().id, id = curInst()) {
     const ps = hostPortsNotEdge(s, id);
     if (ps.length) add('warn', `${s.hostname}: ${ps.length} host-facing port(s) not configured as edge`,
       'Forwarding designated ports with no BPDUs received and no switch neighbour. Each link up/down on these ports causes a topology change for the whole tree. Configure them as edge ports with BPDU guard (APs on trunk ports included).',
-      { who: [s.id], list: ps.map(p => `${p.port.padEnd(10)} ${p.desc || ''}${lldpOn(s, p.port) ? '  [' + (lldpOn(s, p.port).sysName || lldpOn(s, p.port).chassis) + ']' : ''}`).join('\n'), fix: fixEdge(s.vendor, ps) });
+      { who: [s.id], list: ps.map(p => `${String(p.port ?? "").padEnd(10)} ${p.desc || ''}${lldpOn(s, p.port) ? '  [' + (lldpOn(s, p.port).sysName || lldpOn(s, p.port).chassis) + ']' : ''}`).join('\n'), fix: fixEdge(s.vendor, ps) });
     const I = inst(s, id);
     const edgeNoGuard = Object.values(I.ports).filter(p => p.edge && p.state === 'Forwarding' && p.bpduGuard === false);
     if (edgeNoGuard.length >= 1) add('info', `${s.hostname}: ${edgeNoGuard.length} edge port(s) without BPDU guard`, 'An edge port that receives a BPDU silently becomes a normal STP port. BPDU guard (or loop-protect) shuts the port instead, protecting against someone plugging in a switch.', { who: [s.id], list: edgeNoGuard.map(p => p.port).join(', '), fix: fixBpduGuard(s.vendor, edgeNoGuard) });
@@ -578,7 +592,7 @@ function analyze(sid = site().id, id = curInst()) {
   const gw = {}; for (const s of withData) { const g = s.data.l3?.defaultGw; if (g) (gw[g] ||= []).push(s.hostname); }
   if (Object.keys(gw).length > 1) add('info', 'Switches use different default gateways', 'Normal across management subnets; within one subnet it usually points to a configuration mistake.', { list: Object.entries(gw).map(([g, l]) => `${g}: ${l.join(', ')}`).join('\n') });
   const fw = sws.filter(s => s.kind === 'firewall' || s.kind === 'router');
-  if (fw.length) add('info', `${fw.length} router(s) / firewall(s) in the drawing`, 'Found as LLDP neighbours (capabilities, model name or an address ending in .1) or as default gateways. Change the type in the side panel if a guess is wrong.', { who: fw.map(s => s.id) });
+  if (fw.length) add('info', `${fw.length} router(s) / firewall(s) in the drawing`, 'Found as LLDP neighbours (capabilities or model name). Change the type in the side panel if a guess is wrong.', { who: fw.map(s => s.id) });
   for (const s of withData) {
     const bad = ifBad(s); if (!bad.length) continue;
     const crit = bad.filter(o => o.sev === 'crit');

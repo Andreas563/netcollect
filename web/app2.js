@@ -149,9 +149,8 @@ function renderTopology(m) {
           <button class="btn sm ${ui.linkMode ? 'on' : ''}" id="tbLink" title="Draw a cable: click two switches">⟋ Cable</button>
 
           <span id="layoutBar" class="row" style="gap:6px"></span>
-          <span class="lbl">Layout</span><select id="tbView" title="Each layout keeps its own positions – move devices freely in any of them">${LAYOUTS.map(([k, l]) => `<option value="${k}" ${(s.layoutMode || 'free') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
-          <button class="btn sm" id="tbLayout" title="${(s.layoutMode || 'free') === 'free' ? 'Arrange your free layout as a tree from the root bridge' : 'Calculate this layout again'}">↻ Re-arrange</button>
-          ${(s.layoutMode || 'free') !== 'free' ? '<button class="btn sm" id="tbKeep" title="Use this arrangement as your Free layout too">Keep as free</button>' : ''}
+          <span class="lbl">Layout</span><select id="tbView" title="Each layout keeps its own positions – move devices freely in any of them">${LAYOUTS.map(([k, l]) => `<option value="${k}" ${layoutMode(s) === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          <button class="btn sm" id="tbLayout" title="Calculate this layout again – nothing overlaps afterwards">↻ Re-arrange</button>
           <button class="btn sm" id="tbFit" title="Zoom to fit">Fit</button>
           <button class="btn sm" id="tbCols" title="Choose what each device box shows">Columns ▾</button>
           ${APP ? `<button class="btn sm" id="tbCollectAll" title="Collect all switches with an IP in this site">⟳ Collect all</button>` : ''}
@@ -205,7 +204,6 @@ function bindTopo() {
   $('#tbLayout').onclick = () => rearrange();
   bindFind(); updateLayoutBar();
   $('#tbView').onchange = e => switchLayout(e.target.value);
-  if ($('#tbKeep')) $('#tbKeep').onclick = copyLayoutToFree;
   $('#tbFit').onclick = fit;
   $('#tbCols').onclick = e => columnsMenu(e.target);
   if ($('#tbCollectAll')) $('#tbCollectAll').onclick = () => collectAll();
@@ -233,7 +231,14 @@ function bindTopo() {
     const e = { target, clientX: x, clientY: y };
     const n = e.target.closest?.('[data-node]'), lk = e.target.closest?.('[data-link]');
     if (!n && !lk) return;
-    if (n) { const sw = swById(n.dataset.node); ui.sel = { type: 'sw', id: sw.id }; drawTopo(); renderPanel(); showCtx(e.clientX, e.clientY, deviceActions(sw), sw.hostname); }
+    if (n) {
+      const sw = swById(n.dataset.node);
+      const many = ui.multi.has(sw.id) && ui.multi.size > 1;
+      if (!many) { ui.multi.clear(); ui.sel = { type: 'sw', id: sw.id }; drawTopo(); renderPanel(); }
+      const tagItems = [{ key: 'tag', label: many ? `Add tag to ${ui.multi.size} devices…` : 'Add tag…', fn: () => tagDialog(sw) },
+        ...(sw.tags || []).map(t => ({ key: 'rt' + t.t, label: `Remove tag “${t.t}”`, fn: () => removeTag(sw, t.t) }))];
+      showCtx(e.clientX, e.clientY, [...tagItems, ...(many ? [{ key: 'bedit', label: 'Edit selected…', fn: () => bulkEditDialog(multiList()) }, { key: 'bdel', label: `Remove ${ui.multi.size} devices…`, cls: 'danger', fn: () => deleteDevices(multiList().map(x => x.id)) }] : deviceActions(sw))], many ? `${ui.multi.size} devices` : sw.hostname);
+    }
     else { const l = P.links.find(x => x.id === lk.dataset.link); ui.sel = { type: 'link', id: l.id }; drawTopo(); renderPanel();
       showCtx(e.clientX, e.clientY, [{ key: 'edit', label: 'Edit ports / label', fn: () => linkDialog(l.a.sw, l.b.sw, l) }, { key: 'str', label: 'Straighten', fn: () => { l.bend = null; save(); drawTopo(); } },
         { key: 'del', label: 'Delete cable', cls: 'danger', fn: () => { P.links = P.links.filter(x => x !== l); ui.sel = null; save(); drawTopo(); renderPanel(); } }], 'Cable'); }
@@ -346,6 +351,7 @@ const ROLECOL = { core: '#3a2f5c', distribution: '#1d3a57', access: '#1b3a33', o
 function drawTopo() {
   if (!$('#svg')) return;
   applyView(); drawBg();
+  if (schemOn()) return drawSchematic();
   const id = curInst(); const sws = siteSw(); const links = allLinks(); const R = rootInfo();
   const sel = ui.sel;
   // ---- links
@@ -368,8 +374,8 @@ function drawTopo() {
     let col = known ? (blocked ? '#e5574f' : down ? '#5f6f80' : '#3fb6a8') : '#6b7785';
     let width = 2.2;
     if (ui.colorBy === 'tc') { const t = Math.max(pa?.tcnRx || 0, pb?.tcnRx || 0, pa?.tcnTx || 0, pb?.tcnTx || 0); width = 1.5 + Math.min(7, Math.log10(1 + t) * 1.4); if (t > 0) col = tcColor(t); }
-    if (l.src === 'l3') { col = '#a07be0'; width = 1.4; }
-    const dash = l.src === 'l3' ? '2 5' : blocked ? '7 6' : (!known || A.stub || B.stub || l.b.guess) ? '3 5' : down ? '2 4' : '';
+    // only blocked (dashed) and down (dotted) cables are not solid lines
+    const dash = blocked ? '7 6' : down ? '2 4' : '';
     const isSel = sel?.type === 'link' && sel.id === l.id;
     const d = `M${A.x},${A.y} Q${cx},${cy} ${B.x},${B.y}`;
     L += `<g class="lkg ${isSel ? 'sel' : ''}" data-link="${l.id}">
@@ -389,14 +395,14 @@ function drawTopo() {
     const t = Math.min((nodeW(S) / 2) / Math.max(Math.abs(ux), 1e-6), (nodeH(S) / 2) / Math.max(Math.abs(uy), 1e-6));
     // no role letters on cables to access points and other end devices – only between switches
     const endDev = d => d && (d.kind === 'ap' || (d.kind && d.kind !== 'switch' && !d.data?.stp));
-    const r = endDev(O) || endDev(S) ? '' : p?.role; const letter = r === 'Root' ? 'R' : r === 'Designated' ? 'D' : r === 'Alternate' ? 'A' : r === 'Backup' ? 'B' : '';
+    const r = endDev(O) || endDev(S) || !badgeOn('bPorts') && false ? '' : p?.role; const letter = r === 'Root' ? 'R' : r === 'Designated' ? 'D' : r === 'Alternate' ? 'A' : r === 'Backup' ? 'B' : '';
     if (letter) {
       const fx = S.x + ux * (t + 9), fy = S.y + uy * (t + 9);
       const fill = letter === 'R' ? '#e3a83f' : letter === 'D' ? '#2a8c81' : '#e5574f';
       E += `<g><circle cx="${fx}" cy="${fy}" r="7.5" fill="${fill}" stroke="#0e1318" stroke-width="1.5"/><text x="${fx}" y="${fy + 3.6}" text-anchor="middle" font-size="10" font-weight="700" fill="#0e1318">${letter}</text><title>${esc(S.hostname)} ${esc(port)}: ${r} / ${p.state}${p.tcnRx != null ? `\nTCN rx ${fmtN(p.tcnRx)} / tx ${fmtN(p.tcnTx)}` : ''}</title></g>`;
     }
     // port names on cables to access points only when ticked under Columns › Access points
-    if (ui.showPorts && port && (apPorts || (S.kind !== 'ap' && O?.kind !== 'ap'))) {
+    if (ui.showPorts && badgeOn('bPorts') && port && (apPorts || (S.kind !== 'ap' && O?.kind !== 'ap'))) {
       const side = Math.abs(ux) > Math.abs(uy) ? -1 : 1; // nudge label off the cable
       const lx = S.x + ux * (t + (letter ? 30 : 16)) + (-uy) * 11 * side, ly = S.y + uy * (t + (letter ? 30 : 16)) + ux * 11 * side + 3.5;
       E += `<text x="${lx}" y="${ly}" text-anchor="middle" class="pl">${esc(port)}</text>`;
@@ -451,7 +457,7 @@ function bbox() {
   const sws = siteSw(); const s = site();
   if (!sws.length && !s.bg) return null;
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const S of sws) { const W = nodeW(S), H = nodeH(S); x0 = Math.min(x0, S.x - W / 2 - 40); y0 = Math.min(y0, S.y - H / 2 - 40); x1 = Math.max(x1, S.x + W / 2 + 40); y1 = Math.max(y1, S.y + H / 2 + (ui.showEnd ? 150 : 40)); }
+  for (const S of sws) { if (schemHidden(S)) continue; const W = nodeW(S), H = nodeH(S); x0 = Math.min(x0, S.x - W / 2 - 40); y0 = Math.min(y0, S.y - H / 2 - 40); x1 = Math.max(x1, S.x + W / 2 + 40); y1 = Math.max(y1, S.y + H / 2 + (ui.showEnd ? 150 : 40)); }
   if (s.bg && (!sws.length || ui.bgEdit)) { const k = s.bg.scale || 1; x0 = Math.min(x0, s.bg.x); y0 = Math.min(y0, s.bg.y); x1 = Math.max(x1, s.bg.x + s.bg.w * k); y1 = Math.max(y1, s.bg.y + s.bg.h * k); }
   return { x0, y0, x1, y1 };
 }
@@ -841,12 +847,14 @@ function columnsMenu(btn) {
   const r = btn.getBoundingClientRect();
   const m = document.createElement('div'); m.className = 'ctx'; m.id = 'ctxMenu';
   m.innerHTML = `<div class="ctx-t">Show in each device box</div>` + NODE_COLS.map(([k, l]) => `<label class="ctx-i" style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-col="${k}" ${col(k) ? 'checked' : ''}>${esc(l)}</label>`).join('') +
+    `<div class="ctx-t" style="margin-top:6px">Badges &amp; labels</div>` + BADGES.map(([k, l]) => `<label class="ctx-i" style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-badge="${k}" ${badgeOn(k) ? 'checked' : ''}>${esc(l)}</label>`).join('') +
     `<div class="ctx-t" style="margin-top:6px">Access points ${setting('apMode', 'icon') === 'icon' ? '<span class="muted">(icon only when none ticked)</span>' : ''}</div>` + AP_COLS.map(([k, l]) => `<label class="ctx-i" style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-apcol="${k}" ${setting('nodeCols', {})[k] ? 'checked' : ''}>${esc(l)}</label>`).join('') +
     `<div style="display:flex;gap:6px;padding:6px 6px 2px"><button class="btn sm" data-preset="min">Minimal</button><button class="btn sm" data-preset="std">Standard</button><button class="btn sm" data-preset="all">Everything</button></div>`;
   document.body.appendChild(m);
   m.style.left = r.left + 'px'; m.style.top = (r.bottom + 6) + 'px';
   const apply = () => { save(); drawTopo(); };
   $$('[data-col]', m).forEach(c => c.onchange = () => { P.settings ||= {}; (P.settings.nodeCols ||= {})[c.dataset.col] = c.checked; apply(); });
+  $$('[data-badge]', m).forEach(c => c.onchange = () => { P.settings ||= {}; (P.settings.badges ||= {})[c.dataset.badge] = c.checked; save(); drawTopo(); });
   $$('[data-apcol]', m).forEach(c => c.onchange = () => { P.settings ||= {}; (P.settings.nodeCols ||= {})[c.dataset.apcol] = c.checked; apply(); });
   $$('[data-preset]', m).forEach(b => b.onclick = () => {
     const pr = b.dataset.preset; P.settings ||= {};

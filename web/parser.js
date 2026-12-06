@@ -135,6 +135,7 @@ const Parser = (() => {
         if ((m = t.match(/^time timezone\s+(-?\d+)/i))) { const mn = +m[1]; r.ntp.timezone = 'UTC' + (mn >= 0 ? '+' : '-') + String(Math.floor(Math.abs(mn) / 60)).padStart(2, '0') + ':' + String(Math.abs(mn) % 60).padStart(2, '0'); }
         if ((m = t.match(/^(?:time daylight-time-rule|clock summer-time)\s+(.+)/i))) r.ntp.dst = m[1].trim();
       }
+      if (/^\S/.test(line) && (m = t.match(/^snmp-server (?:system-)?location\s+"?([^"]+?)"?\s*$/i))) r.location = m[1].trim();
       if (/^spanning-tree portfast (edge )?default/i.test(t)) r.stp.portfastDefault = true;
       if (/^spanning-tree portfast (edge )?bpduguard default/i.test(t)) r.stp.bpduGuardDefault = true;
       // ProVision global port-list stp settings
@@ -854,6 +855,7 @@ const Parser = (() => {
     if (!out.stp.protocol && out.stpMode) out.stp.protocol = out.stpMode;
     out.time = clockInfo(meta, secs, vendor, cfg && cfg.ntp);
     out.stack = stackInfo(secs, vendor, out);
+    out.location = (cfg && cfg.location) || '';
     out.mclag = mclagInfo(secs, vendor);
     out.bpduTimer = cfg && cfg.stp.bpduTimer || null;
     // per-port derived info
