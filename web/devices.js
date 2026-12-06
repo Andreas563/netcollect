@@ -179,7 +179,7 @@ function renderMultiPanel(el) {
       <button class="btn ghost sm" id="mClose" title="Clear selection">✕</button>
     </div>
     <h2>${list.length} devices selected</h2>
-    <div class="muted" style="font-size:12px;margin-bottom:8px">Shift- or Ctrl-click adds or removes a device · drag a box with ⬚ Select (or Shift+drag) · Ctrl+A selects all · Esc clears</div>
+    <div class="muted" style="font-size:12px;margin-bottom:8px">Left-drag on empty space draws a selection box · Shift/Ctrl-click adds or removes a device · right-drag moves the map · Ctrl+A selects all · Esc clears</div>
     <div class="kv" style="margin:10px 0">
       <div>Types</div><div>${by(s => ({ switch: 'Switch', router: 'Router/GW', firewall: 'Firewall', ap: 'Access point' })[s.kind || 'switch'])}</div>
       <div>Vendors</div><div>${by(s => VENDORS[s.vendor] || s.vendor)}</div>

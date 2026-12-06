@@ -168,7 +168,7 @@ function renderInsights(pg) {
   ui.insOpen ||= {};
   const item = (x, sw) => `<div class="ins ${x.sev}"><div class="tt"><span class="badge ${x.sev}">${SEV[x.sev]}</span>${esc(sw ? insTitle(x, sw) : x.title)}</div>
       <div class="dd">${esc(x.detail)}</div>
-      ${x.list ? `<pre>${esc(x.list)}</pre>` : ''}
+      ${insBody(x)}
       ${x.fix ? `<details style="margin-top:6px"><summary class="muted" style="cursor:pointer">Suggested configuration</summary><pre>${esc(x.fix)}</pre></details>` : ''}
       ${!sw && x.who?.length ? `<div class="who">${x.who.slice(0, 30).map(i => swById(i)).filter(Boolean).map(s => `<span class="chip" data-goto="${s.id}">${esc(s.hostname)}</span>`).join('')}</div>` : ''}</div>`;
   // one group per device; findings that involve several devices are site-wide
@@ -369,7 +369,7 @@ async function openProjectFile(file) {
     for (const s of P.switches) if (Object.values(swMap).includes(s.id)) s.uuid = newUuid();
   }
   for (const s of P.sites) s._fitted = false;
-  ui.sel = null; ui.multi.clear(); normalizeProject(); save(); render(); toast('Project loaded.');
+  ui.sel = null; ui.multi.clear(); normalizeProject(); snapAll(); save(); render(); toast('Project loaded.');
 }
 
 /* ============================== global wiring ============================== */
@@ -421,6 +421,7 @@ async function init() {
     appChrome();
   }
   normalizeProject();
+  snapAll();
   applyTheme();
   render();
   save(true);

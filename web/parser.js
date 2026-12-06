@@ -643,6 +643,60 @@ const Parser = (() => {
     return f;
   }
 
+  // ---------------------------------------------------------------- stacking / VSF and MC-LAG / VSX
+  function cfgLines(secs) { const o = []; for (const s of secs) if (/^(show running-config|show run|show)$/.test(s.cmd)) o.push(...s.lines); return o; }
+  function stackInfo(secs, vendor, out) {
+    const members = new Set(); let tech = '';
+    const cfg = cfgLines(secs);
+    for (const l of cfg) {
+      let m;
+      if ((m = l.match(/^\s*vsf member (\d+)/i))) { members.add(+m[1]); tech = 'VSF'; }
+      else if ((m = l.match(/^\s*switch (\d+) provision\b/i))) { members.add(+m[1]); tech = 'StackWise'; }
+      else if ((m = l.match(/^\s+member (\d+) (?:type|mac-address|priority)/i)) && /aruba/.test(vendor)) { members.add(+m[1]); tech ||= 'Stacking'; }
+      else if (/^\s*stackwise-virtual\b/i.test(l)) tech = 'StackWise Virtual';
+    }
+    // "show switch" (Cisco), "show vsf" (AOS-CX / ProVision), "show stacking" (ProVision)
+    for (const s of pick(secs, /^show (switch|vsf|stacking)$/)) for (const l of s.lines) {
+      const m = l.match(/^\s*\*?\s*(\d{1,2})\s+.*\b(Active|Standby|Member|Master|Conductor|Commander|Ready|Provisioned|Not Present)\b/i);
+      if (m) { members.add(+m[1]); tech ||= /switch/.test(s.cmd) ? 'StackWise' : /vsf/.test(s.cmd) ? 'VSF' : 'Stacking'; }
+    }
+    // port names of more than one member: Cisco Gi2/0/1, AOS-CX / VSF 2/1/1
+    const ports = Object.keys(out.ports || {});
+    for (const p of ports) {
+      let m;
+      if ((m = p.match(/^[A-Za-z-]*(\d+)\/0\/\d+$/)) && vendor === 'cisco') members.add(+m[1]);
+      else if ((m = p.match(/^(\d+)\/\d+\/\d+$/)) && vendor === 'arubacx') members.add(+m[1]);
+    }
+    if (members.size < 2 && !/virtual/i.test(tech)) return null;
+    return { members: [...members].sort((a, b) => a - b), count: Math.max(members.size, /virtual/i.test(tech) ? 2 : 0), tech: tech || 'Stack' };
+  }
+  function mclagInfo(secs, vendor) {
+    const cfg = cfgLines(secs); const r = { type: '', role: '', peerIp: '', isl: '', domain: '' };
+    let inVsx = false;
+    for (const l of cfg) {
+      let m; const t = l.trim();
+      if (/^vsx\s*$/i.test(t)) { inVsx = true; r.type = 'VSX'; continue; }
+      if (inVsx && /^\S/.test(l) && !/^vsx/i.test(t)) inVsx = false;
+      if (inVsx) {
+        if ((m = t.match(/^inter-switch-link\s+(.+)/i))) r.isl = m[1].trim();
+        if ((m = t.match(/^role\s+(primary|secondary)/i))) r.role = m[1].toLowerCase();
+        if ((m = t.match(/^keepalive peer\s+(\S+)/i))) r.peerIp = m[1];
+      }
+      if ((m = t.match(/^switch-interconnect\s+(\S+)/i))) { r.type ||= 'Distributed trunking'; r.isl = m[1]; }
+      if ((m = t.match(/^distributed-trunking peer-keepalive destination\s+(\S+)/i))) { r.type ||= 'Distributed trunking'; r.peerIp = m[1]; }
+      if ((m = t.match(/^vpc domain\s+(\d+)/i))) { r.type = 'vPC'; r.domain = m[1]; }
+      if ((m = t.match(/^peer-keepalive destination\s+(\S+)/i))) r.peerIp ||= m[1];
+      if (/^set mclag(-icl)? enable/i.test(t)) r.type ||= 'MC-LAG';
+    }
+    for (const s of pick(secs, /^show vsx (status|brief)/)) for (const l of s.lines) {
+      let m;
+      if ((m = l.match(/^\s*(?:ISL\s+)?(?:Device )?Role\s*:?\s+(primary|secondary)/i))) r.role ||= m[1].toLowerCase();
+      if ((m = l.match(/peer\s+(?:keepalive\s+)?(?:ip|address)\s*:?\s*(\d+\.\d+\.\d+\.\d+)/i))) r.peerIp ||= m[1];
+      r.type ||= 'VSX';
+    }
+    return r.type ? r : null;
+  }
+
   // ---------------------------------------------------------------- clock / NTP
   const MON = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
   const TZOFF = { utc: 0, gmt: 0, z: 0, wet: 0, cet: 60, met: 60, mez: 60, bst: 60, west: 60, cest: 120, mest: 120, mesz: 120, eet: 120, eest: 180, msk: 180, est: -300, edt: -240, cst: -360, cdt: -300, pst: -480, pdt: -420 };
@@ -799,6 +853,8 @@ const Parser = (() => {
     if (tip) out.mgmtIp = tip[0];
     if (!out.stp.protocol && out.stpMode) out.stp.protocol = out.stpMode;
     out.time = clockInfo(meta, secs, vendor, cfg && cfg.ntp);
+    out.stack = stackInfo(secs, vendor, out);
+    out.mclag = mclagInfo(secs, vendor);
     out.bpduTimer = cfg && cfg.stp.bpduTimer || null;
     // per-port derived info
     for (const I of Object.values(out.stp.instances)) for (const p of Object.values(I.ports)) {

@@ -69,7 +69,7 @@ function renderSettings(pg) {
   const themeCard = ([k, t]) => { const c = { ...SVGDEF, ...t.svg }; const css = { '--accent': '#3fb6a8', ...t.css };
     return `<button class="theme-card ${setting('theme', 'midnight') === k ? 'on' : ''}" data-theme="${k}" style="background:${css['--bg'] || '#0e1318'};border-color:${css['--border2'] || '#36475a'};color:${css['--text'] || '#d8e0e8'}">
       <div class="tc-top"><span class="tc-dot" style="background:${css['--accent']}"></span><span class="tc-dot" style="background:${c.nodeStroke}"></span><span class="tc-dot" style="background:${c.node}"></span>
-        <span style="margin-left:auto;font-size:18px">${t.emoji ? Object.values(t.emoji).slice(0, 3).join('') : ''}</span></div>
+        <span style="margin-left:auto;font-size:18px">${t.mascots && t.fun ? t.mascots.slice(0, 3).join('') : ''}</span></div>
       <div class="tc-name">${esc(t.name)}</div><div class="tc-note" style="color:${css['--muted'] || '#8a9aab'}">${esc(t.note)}</div></button>`; };
   pg.innerHTML = `<h2>Settings</h2>
     <p class="lead">Settings are saved with the project in the data folder on this PC.</p>
@@ -77,7 +77,6 @@ function renderSettings(pg) {
       <div class="theme-grid"><div class="muted tg-h">Professional</div>${Object.entries(THEMES).filter(([, t]) => !t.fun).map(themeCard).join('')}
         <div class="muted tg-h">Fun</div>${Object.entries(THEMES).filter(([, t]) => t.fun).map(themeCard).join('')}</div>
       <div style="margin-top:12px;display:flex;gap:22px;flex-wrap:wrap">
-        ${chk('stEmoji', setting('themeEmoji', true), 'Use the theme’s animal / alien icons for devices', 'Fun themes only')}
         ${chk('stMascots', setting('mascots', true), 'Decorate the drawing background', 'Fun themes only')}
         ${chk('stAnim', setting('animations', true), 'Little visitor flies across the drawing now and then', 'Fun themes only')}
       </div></div>
@@ -113,7 +112,6 @@ function renderSettings(pg) {
     </div>`;
   const S = (k, v) => { P.settings ||= {}; P.settings[k] = v; save(); };
   $$('[data-theme]', pg).forEach(b => b.onclick = () => { S('theme', b.dataset.theme); applyTheme(); renderSettings(pg); toast(`Theme: ${THEMES[b.dataset.theme].name}`); });
-  $('#stEmoji').onchange = e => S('themeEmoji', e.target.checked);
   $('#stMascots').onchange = e => { S('mascots', e.target.checked); applyTheme(); };
   $('#stAnim').onchange = e => { S('animations', e.target.checked); startFlyer(); };
   $('#stDbl').onchange = e => S('dblClick', e.target.value);
@@ -137,7 +135,7 @@ function renderSettings(pg) {
 }
 
 /* ---------- compact access points ---------- */
-const AP_COLS = [['apName', 'Name'], ['apIp', 'IP'], ['apModel', 'Model'], ['apPort', 'Switch port']];
+const AP_COLS = [['apName', 'Name'], ['apIp', 'IP'], ['apModel', 'Model'], ['apPort', 'Switch port'], ['apIfName', 'Port names on AP cables']];
 const apCompact = S => S.kind === 'ap' && setting('apMode', 'icon') === 'icon';
 function apLabelLines(S) {
   const c = setting('nodeCols', {}); const out = [];
@@ -147,11 +145,8 @@ function apLabelLines(S) {
   if (c.apPort) { const n = neighborsOf(S.id, S.siteId)[0]; if (n) { const o = swById(n.other.sw); if (o) out.push(`${o.hostname} ${n.other.port || ''}`.trim()); } }
   return out;
 }
-function deviceGlyph(kind, color) {
-  const t = curTheme();
-  if (t.emoji && setting('themeEmoji', true)) return `<text x="13" y="19" text-anchor="middle" font-size="20">${t.emoji[kind] || t.emoji.switch}</text>`;
-  return nodeIcon(kind, color);
-}
+// device icons stay the same in every theme (fun themes only change colours and decoration)
+function deviceGlyph(kind, color) { return nodeIcon(kind, color); }
 function apNodeSvg(S, isSel) {
   const th = TH(); const lines = apLabelLines(S);
   const stroke = isSel ? '#3fb6a8' : '#4c9be8';
@@ -352,3 +347,174 @@ function bindFind() {
   inp.onfocus = () => { if (inp.value) paint(); };
   inp.onblur = () => setTimeout(() => box.hidden = true, 150);
 }
+
+/* ---------- device drawing: icon on top, text below ---------- */
+const ICON_W = 54, ICON_H = 38, LABEL_Y = 32;
+function shade(hex, f) { const n = parseInt((hex || '#5f6f80').slice(1), 16); let r = n >> 16, g = (n >> 8) & 255, b = n & 255; const t = f < 0 ? 0 : 255, p = Math.abs(f); r = Math.round((t - r) * p + r); g = Math.round((t - g) * p + g); b = Math.round((t - b) * p + b); return `rgb(${r},${g},${b})`; }
+/** tile icon in the style of network diagrams: switch = arrows, L3 switch = arrows in four directions, router = round, firewall = bricks */
+function tileIcon(kind, color, l3) {
+  const W = ICON_W, H = ICON_H;
+  const base = kind === 'firewall' ? '#b8475e' : kind === 'router' ? '#7d5cc4' : kind === 'ap' ? '#3c82c9' : (color || '#4f6d8c');
+  const g = `<linearGradient id="tg${kind}${base.replace(/\W/g, '')}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${shade(base, 0.28)}"/><stop offset="1" stop-color="${shade(base, -0.22)}"/></linearGradient>`;
+  const fill = `url(#tg${kind}${base.replace(/\W/g, '')})`, w = '#ffffff';
+  const arrow = (x1, y1, x2, y2) => { const a = Math.atan2(y2 - y1, x2 - x1), h = 5; return `<path d="M${x1} ${y1}L${x2} ${y2}" stroke="${w}" stroke-width="2.2" stroke-linecap="round"/><path d="M${x2} ${y2}L${x2 - h * Math.cos(a - 0.55)} ${y2 - h * Math.sin(a - 0.55)}L${x2 - h * Math.cos(a + 0.55)} ${y2 - h * Math.sin(a + 0.55)}Z" fill="${w}"/>`; };
+  let body, inner;
+  if (kind === 'router') { body = `<ellipse cx="${W / 2}" cy="${H / 2}" rx="${H / 2 + 4}" ry="${H / 2 - 1}" fill="${fill}" stroke="${shade(base, -0.4)}"/>`; inner = arrow(W / 2 - 4, H / 2 - 4, W / 2 - 13, H / 2 - 12) + arrow(W / 2 + 4, H / 2 + 4, W / 2 + 13, H / 2 + 12) + arrow(W / 2 + 13, H / 2 - 12, W / 2 + 4, H / 2 - 4) + arrow(W / 2 - 13, H / 2 + 12, W / 2 - 4, H / 2 + 4); }
+  else if (kind === 'firewall') { body = `<rect x="2" y="1" width="${W - 4}" height="${H - 2}" rx="4" fill="${fill}" stroke="${shade(base, -0.4)}"/>`; inner = `<path d="M2 ${H / 3}H${W - 2}M2 ${2 * H / 3}H${W - 2}M${W / 3} 1V${H / 3}M${2 * W / 3} 1V${H / 3}M${W / 6} ${H / 3}V${2 * H / 3}M${W / 2} ${H / 3}V${2 * H / 3}M${5 * W / 6} ${H / 3}V${2 * H / 3}M${W / 3} ${2 * H / 3}V${H - 1}M${2 * W / 3} ${2 * H / 3}V${H - 1}" stroke="${w}" stroke-opacity=".75" stroke-width="1.6"/>`; }
+  else if (kind === 'ap') { body = `<rect x="6" y="1" width="${W - 12}" height="${H - 2}" rx="${H / 2}" fill="${fill}" stroke="${shade(base, -0.4)}"/>`; inner = `<circle cx="${W / 2}" cy="${H - 11}" r="2.6" fill="${w}"/><path d="M${W / 2 - 6} ${H - 16}a8 8 0 0 1 12 0M${W / 2 - 11} ${H - 21}a15 15 0 0 1 22 0" stroke="${w}" stroke-width="2.2" fill="none" stroke-linecap="round"/>`; }
+  else {
+    body = `<rect x="1" y="1" width="${W - 2}" height="${H - 2}" rx="5" fill="${fill}" stroke="${shade(base, -0.4)}"/><path d="M4 4H${W - 4}" stroke="${w}" stroke-opacity=".22" stroke-width="1.5"/>`;
+    inner = l3 ? arrow(W / 2 - 3, H / 2 - 3, W / 2 - 14, H / 2 - 12) + arrow(W / 2 + 3, H / 2 + 3, W / 2 + 14, H / 2 + 12) + arrow(W / 2 + 14, H / 2 - 12, W / 2 + 3, H / 2 - 3) + arrow(W / 2 - 14, H / 2 + 12, W / 2 - 3, H / 2 + 3)
+      : arrow(13, 13, W - 13, 13) + arrow(W - 13, H - 13, 13, H - 13);
+  }
+  return { defs: g, svg: body + inner };
+}
+function nodeBadge(x, y, text, bg, title) { const w = text.length * 6.6 + 12; return `<g transform="translate(${x},${y})"><rect width="${w}" height="17" rx="8.5" fill="${bg}"/><text x="${w / 2}" y="12.5" text-anchor="middle" font-size="10" font-weight="800" fill="#0e1318">${esc(text)}</text>${title ? `<title>${esc(title)}</title>` : ''}</g>`; }
+/** one device in the drawing (everything except compact access points) */
+function nodeSvg(S, o) {
+  const { I, isRoot, isSel, fill, stroke, th } = o;
+  const kind = S.kind || 'switch'; const W = nodeW(S), H = nodeH(S);
+  const lines = nodeLines(S, I);
+  const x = S.x - W / 2, y = S.y - H / 2, ix = (W - ICON_W) / 2;
+  const st = S.data?.stack, mc = S.data?.mclag;
+  const ic = tileIcon(kind, kind === 'switch' ? VCOLOR[S.vendor || ''] : null, !!S.data?.l3?.isL3);
+  // stacked: copies of the tile behind (like stacked boxes); MC-LAG / VSX: small chain badge
+  const stackBack = st ? [2, 1].slice(0, Math.min(2, st.count - 1)).map(i => `<g transform="translate(${ix + i * 6},${-i * 6})" opacity="${0.55 + (2 - i) * 0.15}">${ic.svg}</g>`).join('') : '';
+  const right = [];
+  if (isRoot) right.push(['ROOT', '#e3a83f', 'Root bridge of ' + (o.instId || 'the instance')]);
+  if (I?.tcCount >= 1000) right.push([fmtK(I.tcCount), I.tcCount >= 10000 ? '#e5574f' : '#c98a2b', `${fmtN(I.tcCount)} topology changes`]);
+  const tags = [];
+  if (st) tags.push([`${st.tech === 'StackWise Virtual' ? 'SVL' : 'STACK'} ×${st.count}`, '#6fb3f2', `${st.tech}: members ${st.members.join(', ')}`]);
+  if (mc) tags.push([mc.type === 'Distributed trunking' ? 'DT' : mc.type.toUpperCase(), '#b79cf0', `${mc.type}${mc.role ? ' · ' + mc.role : ''}${mc.peerIp ? ' · keepalive peer ' + mc.peerIp : ''}${mc.isl ? ' · ISL ' + mc.isl : ''}`]);
+  if (kind === 'firewall') tags.push(['FIREWALL', '#c2566b']); else if (kind === 'router') tags.push(['ROUTER / GW', '#a07be0']);
+  if (S.rogue) tags.push(['UNKNOWN', '#e5574f']); else if (S.data?.l3?.isL3 && kind === 'switch') tags.push(['L3', '#4c9be8', 'Layer 3: routes or IP interfaces besides management']);
+  let rx = W + 6; const rightSvg = right.map(([t, c, ti]) => { rx -= t.length * 6.6 + 14; return nodeBadge(rx, LABEL_Y - 9, t, c, ti); }).join('');
+  let tx = ix + ICON_W + (st ? 14 : 4); const tagSvg = tags.map(([t, c, ti]) => { const s2 = nodeBadge(tx, 2, t, c, ti); tx += t.length * 6.6 + 16; return s2; }).join('');
+  const bad = ifBad(S), dr = driftInfo(S);
+  return `<g class="nd" data-node="${S.id}" transform="translate(${x},${y})" style="cursor:${ui.linkMode ? 'crosshair' : 'pointer'}" ${findDim(S) ? 'opacity=".18"' : S.stub ? 'opacity=".85"' : ''}>
+    <defs>${ic.defs}</defs>
+    <rect class="box" x="0" y="${LABEL_Y}" width="${W}" height="${H - LABEL_Y}" rx="7" fill="${fill}" stroke="${stroke}" stroke-width="${isSel || isRoot || S.rogue ? 2.2 : 1.2}" ${S.stub || S.rogue ? 'stroke-dasharray="5 4"' : ''}/>
+    ${stackBack}<g transform="translate(${ix},0)">${ic.svg}</g>
+    <text x="${W / 2}" y="${LABEL_Y + 18}" text-anchor="middle" font-size="12.5" font-weight="700" fill="${th.text}">${esc(lines[0])}</text>
+    ${lines.slice(1).map((l, i) => `<text x="${W / 2}" y="${LABEL_Y + 33 + i * 14}" text-anchor="middle" font-size="${i ? 10 : 10.5}" fill="${i ? th.sub2 : th.sub}">${esc(l)}</text>`).join('')}
+    ${tagSvg}${rightSvg}
+    ${bad.length ? `<g transform="translate(-8,${LABEL_Y - 9})"><rect width="${String(bad.length).length * 7 + 26}" height="17" rx="8.5" fill="${bad.some(q => q.sev === 'crit') ? '#e5574f' : '#c98a2b'}"/><text x="${(String(bad.length).length * 7 + 26) / 2}" y="12.5" text-anchor="middle" font-size="10" font-weight="800" fill="#0e1318">⚠ ${bad.length}</text><title>${bad.length} interface(s) need attention</title></g>` : ''}
+    ${S.ip && PING[S.ip] ? `<circle cx="${W - 10}" cy="${H - 10}" r="4.5" fill="${PING[S.ip].ms >= 0 ? '#3fcf8e' : '#e5574f'}" stroke="${th.canvas}" stroke-width="1.5"><title>${PING[S.ip].ms >= 0 ? 'Ping ' + PING[S.ip].ms + ' ms' : 'No ping reply'} (${new Date(PING[S.ip].t).toLocaleTimeString()})</title></circle>` : ''}
+    ${dr?.bad ? `<g transform="translate(-8,${H - 9})"><rect width="58" height="17" rx="8.5" fill="#e5574f"/><text x="29" y="12.5" text-anchor="middle" font-size="10" font-weight="800" fill="#0e1318">⏱ CLOCK</text><title>Clock is ${fmtSec(dr.sec).trim()} off</title></g>` : ''}
+    <title>${esc(S.hostname)}${S.ip ? '\n' + esc(S.ip) : ''}${st ? `\n${st.tech}: ${st.count} members` : ''}${mc ? `\n${mc.type}${mc.role ? ' ' + mc.role : ''}${mcPeer(S) ? ' · peer ' + mcPeer(S).hostname : ''}` : ''}${I ? `\nRoot port: ${I.rootPort || (isRoot ? '(root)' : '–')}\nTC: ${fmtN(I.tcCount)}` : ''}${S.ip && setting('dblClick', 'ssh') === 'ssh' ? '\nDouble-click to open an SSH session' : ''}</title>
+  </g>`;
+}
+/** MC-LAG / VSX peer of a device in the same site (keepalive IP, management IP or LLDP on the ISL) */
+function mcPeer(S) {
+  const mc = S.data?.mclag; if (!mc) return null;
+  const list = siteSw(S.siteId).filter(x => x !== S);
+  if (mc.peerIp) { const p = list.find(x => x.ip === mc.peerIp || x.data?.l3?.ifs?.some(i => i.ip === mc.peerIp) || x.data?.mclag?.peerIp && (x.data.l3?.ifs?.some(i => i.ip === mc.peerIp))); if (p) return p; }
+  const cand = list.filter(x => x.data?.mclag && x.data.mclag.type === mc.type);
+  const linked = cand.filter(x => neighborsOf(S.id, S.siteId).some(n => n.other.sw === x.id));
+  return linked.length === 1 ? linked[0] : cand.length === 1 ? cand[0] : null;
+}
+/** dashed outline around MC-LAG / VSX pairs */
+function pairOutlines(sws) {
+  const done = new Set(); let out = '';
+  for (const S of sws) {
+    if (done.has(S.id) || !S.data?.mclag) continue;
+    const P2 = mcPeer(S); if (!P2 || !sws.includes(P2)) continue;
+    done.add(S.id); done.add(P2.id);
+    const b = [S, P2].map(d => [d.x - nodeW(d) / 2, d.y - nodeH(d) / 2, d.x + nodeW(d) / 2, d.y + nodeH(d) / 2]);
+    const x0 = Math.min(b[0][0], b[1][0]) - 16, y0 = Math.min(b[0][1], b[1][1]) - 26, x1 = Math.max(b[0][2], b[1][2]) + 16, y1 = Math.max(b[0][3], b[1][3]) + 14;
+    const t = S.data.mclag.type;
+    out += `<g class="pairbox" pointer-events="none"><rect x="${x0}" y="${y0}" width="${x1 - x0}" height="${y1 - y0}" rx="14" fill="#b79cf0" fill-opacity=".06" stroke="#b79cf0" stroke-opacity=".7" stroke-width="1.5" stroke-dasharray="7 5"/>
+      <text x="${x0 + 12}" y="${y0 + 14}" font-size="10.5" font-weight="700" fill="#b79cf0">${esc(t === 'VSX' ? 'VSX pair' : t === 'vPC' ? 'vPC pair' + (S.data.mclag.domain ? ' · domain ' + S.data.mclag.domain : '') : t === 'Distributed trunking' ? 'Distributed trunking pair' : 'MC-LAG pair')}</text></g>`;
+  }
+  return out;
+}
+
+/* ---------- interface findings as a readable table ---------- */
+function ifFindingTable(rows, max = 50) {
+  const one = f => { const [what, ...how] = f.t.split(' – '); return `<div class="fprob ${f.sev}"><span class="fdot"></span><b>${esc(what)}</b>${how.length ? `<span class="muted"> – ${esc(how.join(' – '))}</span>` : ''}</div>`; };
+  return `<table class="ftab"><thead><tr><th>Port</th><th>Description</th><th>Problem</th></tr></thead><tbody>${rows.slice(0, max).map(r => `<tr class="${r.sev}"><td class="mono">${esc(r.port)}</td><td>${esc(r.desc || '')}</td><td>${r.flags.map(one).join('')}</td></tr>`).join('')}</tbody></table>${rows.length > max ? `<div class="muted" style="font-size:12px;margin-top:4px">… and ${rows.length - max} more – see the Interfaces tab</div>` : ''}`;
+}
+/** body of a finding: a table for interface problems, otherwise the preformatted list */
+function insBody(x, clipLines) {
+  if (x.ifRows?.length) return `<div style="margin-top:6px">${ifFindingTable(x.ifRows, clipLines ? 8 : 50)}</div>`;
+  if (!x.list) return '';
+  return clipLines ? clip(`<pre style="margin:6px 0 0">${esc(x.list)}</pre>`, clipLines) : `<pre>${esc(x.list)}</pre>`;
+}
+
+/* ---------- layout changes are saved by hand ----------
+   Moving devices or cable bends, switching layout, re-arranging and map (background) changes stay on screen
+   but are only written to the project when you press "Save layout". Everything else saves automatically. */
+const LAYOUT_SNAP = {};
+function snapLayout(s) {
+  LAYOUT_SNAP[s.id] = { mode: s.layoutMode || 'free', layouts: JSON.stringify(s.layouts || {}),
+    pos: Object.fromEntries(siteSw(s.id).map(d => [d.id, [d.x, d.y]])),
+    bend: Object.fromEntries(P.links.filter(l => l.siteId === s.id).map(l => [l.id, l.bend || null])),
+    bg: s.bg ? { ...s.bg } : null };
+}
+function snapAll() { for (const k of Object.keys(LAYOUT_SNAP)) delete LAYOUT_SNAP[k]; for (const s of P.sites) snapLayout(s); updateLayoutBar(); }
+function layoutDirty(s) {
+  const sn = LAYOUT_SNAP[s.id]; if (!sn) { snapLayout(s); return false; }
+  if ((s.layoutMode || 'free') !== sn.mode) return true;
+  for (const d of P.switches) { if (d.siteId !== s.id) continue; const p = sn.pos[d.id]; if (p && (p[0] !== d.x || p[1] !== d.y)) return true; }
+  for (const l of P.links) if (l.siteId === s.id && l.id in sn.bend && JSON.stringify(sn.bend[l.id]) !== JSON.stringify(l.bend || null)) return true;
+  const a = sn.bg, b = s.bg; if (!!a !== !!b) return true;
+  if (a && b && (a.img !== b.img || a.x !== b.x || a.y !== b.y || (a.scale || 1) !== (b.scale || 1) || a.opacity !== b.opacity)) return true;
+  return false;
+}
+/** the project as it is written to disk: unsaved layout changes are replaced by the last saved layout */
+function projectForSave() {
+  const dirty = new Set(P.sites.filter(layoutDirty).map(s => s.id));
+  updateLayoutBar(dirty);
+  if (!dirty.size) return P;
+  return { ...P,
+    sites: P.sites.map(s => { if (!dirty.has(s.id)) return s; const sn = LAYOUT_SNAP[s.id]; return { ...s, layoutMode: sn.mode, layouts: JSON.parse(sn.layouts), bg: sn.bg }; }),
+    switches: P.switches.map(d => { if (!dirty.has(d.siteId)) return d; const p = LAYOUT_SNAP[d.siteId].pos[d.id]; return p ? { ...d, x: p[0], y: p[1] } : d; }),
+    links: P.links.map(l => { if (!dirty.has(l.siteId)) return l; const sn = LAYOUT_SNAP[l.siteId]; return l.id in sn.bend ? { ...l, bend: sn.bend[l.id] } : l; }) };
+}
+function updateLayoutBar(dirty) {
+  const el = $('#layoutBar'); if (!el) return;
+  dirty ||= new Set(P.sites.filter(layoutDirty).map(s => s.id));
+  const here = dirty.has(site().id), others = [...dirty].filter(i => i !== site().id).length;
+  el.innerHTML = here ? `<button class="btn sm primary pulse" id="tbSaveLayout" title="Write the positions, layout and map of this site to the project">💾 Save layout</button><button class="btn sm" id="tbDiscard" title="Go back to the last saved layout">↶ Discard</button><span class="muted" style="font-size:11.5px">unsaved layout${others ? ` · ${others} other site(s) too` : ''}</span>`
+    : others ? `<span class="muted" style="font-size:11.5px">${others} other site(s) have unsaved layout changes</span>` : '';
+  if ($('#tbSaveLayout')) $('#tbSaveLayout').onclick = saveLayout;
+  if ($('#tbDiscard')) $('#tbDiscard').onclick = discardLayout;
+}
+function saveLayout() { snapLayout(site()); save(true); updateLayoutBar(); toast('Layout saved.'); }
+async function discardLayout() {
+  const s = site(), sn = LAYOUT_SNAP[s.id]; if (!sn) return;
+  if (!await confirmBox('Discard layout changes', 'Go back to the last saved positions, layout and map of this site?', 'Discard', true)) return;
+  s.layoutMode = sn.mode; s.layouts = JSON.parse(sn.layouts); s.bg = sn.bg ? { ...sn.bg } : null;
+  for (const d of siteSw(s.id)) { const p = sn.pos[d.id]; if (p) { d.x = p[0]; d.y = p[1]; } }
+  for (const l of P.links) if (l.siteId === s.id && l.id in sn.bend) l.bend = sn.bend[l.id];
+  ui.bgEdit = false; save(); renderTopology($('#main')); toast('Layout changes discarded.');
+}
+window.addEventListener('beforeunload', e => { if (P.sites.some(layoutDirty)) { e.preventDefault(); e.returnValue = ''; } });
+
+/* ---------- site tab: right-click menu ---------- */
+function cloneSite(s) {
+  const ns = JSON.parse(JSON.stringify({ ...s, bg: null })); ns.bg = s.bg ? { ...s.bg } : null;
+  ns.id = uid(); ns.name = s.name + ' (copy)'; delete ns.removed;
+  const map = {};
+  for (const d of siteSw(s.id)) { const c = JSON.parse(JSON.stringify(d)); c.id = newUuid(); c.uuid = c.id; c.siteId = ns.id; map[d.id] = c.id; P.switches.push(c); }
+  const lmap = {};
+  for (const l of P.links.filter(l => l.siteId === s.id)) { const c = JSON.parse(JSON.stringify(l)); c.id = uid(); lmap[l.id] = c.id; c.siteId = ns.id; c.a.sw = map[c.a.sw]; c.b.sw = map[c.b.sw]; P.links.push(c); }
+  for (const L of Object.values(ns.layouts || {})) {
+    if (L.pos) L.pos = Object.fromEntries(Object.entries(L.pos).filter(([k]) => map[k]).map(([k, v]) => [map[k], v]));
+    if (L.bend) L.bend = Object.fromEntries(Object.entries(L.bend).filter(([k]) => lmap[k]).map(([k, v]) => [lmap[k], v]));
+  }
+  P.sites.splice(P.sites.indexOf(s) + 1, 0, ns); P.activeSiteId = ns.id; ui.sel = null; ui.multi.clear();
+  snapLayout(ns); save(); render(); toast(`Cloned to “${esc(ns.name)}” – ${Object.keys(map).length} device(s). Rename it in Site settings.`);
+}
+document.addEventListener('contextmenu', e => {
+  const t = e.target.closest('[data-site]'); if (!t) return;
+  e.preventDefault();
+  const s = P.sites.find(x => x.id === t.dataset.site); if (!s) return;
+  const open = () => { if (P.activeSiteId !== s.id) { P.activeSiteId = s.id; ui.sel = null; ui.multi.clear(); save(); render(); } };
+  showCtx(e.clientX, e.clientY, [
+    { key: 'open', label: 'Open', fn: open },
+    { key: 'set', label: 'Rename / site settings…', fn: () => { open(); siteSettings(); } },
+    { key: 'clone', label: 'Clone site', fn: () => cloneSite(s) },
+    { key: 'del', label: 'Delete site…', cls: 'danger', fn: () => { open(); deleteSite(); } },
+  ], s.name);
+});

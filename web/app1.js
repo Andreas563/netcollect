@@ -45,12 +45,12 @@ function nodeLines(S, I) {
   if ((col('notes') || (S.kind && S.kind !== 'switch')) && S.notes) lines.push(S.notes);
   return lines.filter((l, i) => i === 0 || l);
 }
-const nodeH = S => apCompact(S) ? 36 : Math.max(NODE_H, 26 + (nodeLines(S, inst(S)).length - 1) * 15);
+const nodeH = S => apCompact(S) ? 36 : LABEL_Y + 26 + (nodeLines(S, inst(S)).length - 1) * 14;
 // width grows with the text so names are never cut off
 function nodeW(S) {
   if (apCompact(S)) return 36;
   const L = nodeLines(S, inst(S));
-  return Math.max(NODE_W, Math.round(Math.max(L[0].length * 8.4, ...L.slice(1).map(l => l.length * 6.2)) + 66));
+  return Math.max(132, Math.round(Math.max(L[0].length * 7.9, ...L.slice(1).map(l => l.length * 6.0)) + 26));
 }
 
 const fmtN = n => n == null ? '–' : Number(n).toLocaleString('en-US');
@@ -80,14 +80,14 @@ function save(now) {
     if (!APP.ready) return;
     setSaveState('Saving…');
     saveTimer = setTimeout(() => {
-      fetch('/api/state', { method: 'POST', headers: { 'X-STP-Token': APP.token, 'Content-Type': 'application/json' }, body: JSON.stringify(P) })
+      fetch('/api/state', { method: 'POST', headers: { 'X-STP-Token': APP.token, 'Content-Type': 'application/json' }, body: JSON.stringify(projectForSave()) })
         .then(r => { if (!r.ok) throw new Error(r.statusText); setSaveState('Saved to data folder'); })
         .catch(e => setSaveState('Save failed: ' + e.message, true));
     }, now ? 0 : 700);
     return;
   }
   const doit = () => {
-    try { localStorage.setItem(STORE, JSON.stringify(P)); setSaveState('Saved in this browser'); }
+    try { localStorage.setItem(STORE, JSON.stringify(projectForSave())); setSaveState('Saved in this browser'); }
     catch (e) { setSaveState('Not saved – too large for browser storage, use Save project', true); }
   };
   if (now) doit(); else { setSaveState('Saving…'); saveTimer = setTimeout(doit, 400); }
@@ -583,7 +583,7 @@ function analyze(sid = site().id, id = curInst()) {
     const bad = ifBad(s); if (!bad.length) continue;
     const crit = bad.filter(o => o.sev === 'crit');
     add(crit.length ? 'crit' : 'warn', `${s.hostname}: ${bad.length} interface(s) need attention`, 'Errors, CRC, drops, duplex or optical levels outside normal range. Counters are since boot or last clear – check whether they are still increasing before replacing anything.',
-      { who: [s.id], list: bad.map(o => `${String(o.port).padEnd(10)} ${o.desc ? '(' + o.desc + ') ' : ''}- ${o.flags.map(f => f.t).join('; ')}`).join('\n') });
+      { who: [s.id], ifRows: bad.map(o => ({ port: o.port, desc: o.desc, sev: o.sev, flags: o.flags })), list: bad.map(o => `${String(o.port).padEnd(10)} ${o.desc ? '(' + o.desc + ') ' : ''}- ${o.flags.map(f => f.t).join('; ')}`).join('\n') });
   }
   // time, NTP, BPDU filter, reachability
   for (const s of withData) {

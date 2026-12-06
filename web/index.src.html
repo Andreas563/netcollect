@@ -159,6 +159,16 @@ code{font-family:var(--mono);font-size:12px;background:var(--panel3);padding:1px
 .findlist{position:absolute;top:calc(100% + 4px);left:0;width:340px;max-height:360px;overflow:auto;background:var(--panel);border:1px solid var(--border2);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.35);z-index:20}
 .findlist .fi{padding:6px 10px;cursor:pointer;border-bottom:1px solid var(--border)}
 .findlist .fi.on,.findlist .fi:hover{background:var(--panel3)}
+.ftab{width:100%;border-collapse:collapse;font-size:12px}
+.ftab th{text-align:left;color:var(--muted);font-weight:600;padding:3px 6px;border-bottom:1px solid var(--border)}
+.ftab td{padding:5px 6px;border-bottom:1px solid var(--border);vertical-align:top}
+.ftab td.mono{white-space:nowrap;font-weight:700}
+.ftab tr.crit td:first-child{box-shadow:inset 3px 0 0 #e5574f}.ftab tr.warn td:first-child{box-shadow:inset 3px 0 0 #c98a2b}
+.fprob{display:flex;gap:6px;align-items:baseline;line-height:1.35;margin:1px 0}
+.fprob .fdot{width:7px;height:7px;border-radius:50%;flex:none;transform:translateY(-1px)}
+.fprob.crit .fdot{background:#e5574f}.fprob.warn .fdot{background:#c98a2b}
+.btn.pulse{animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{0%,100%{box-shadow:0 0 0 0 rgba(63,182,168,.55)}50%{box-shadow:0 0 0 5px rgba(63,182,168,0)}}
 .fld{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)}
 #nav button.live:after{content:' ●';color:#3fcf8e}
 .bulkbar{display:flex;gap:8px;align-items:center;padding:8px 12px;margin-bottom:10px;border:1px solid #3fb6a8;border-radius:8px;background:rgba(63,182,168,.08)}

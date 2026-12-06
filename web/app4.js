@@ -91,6 +91,7 @@ function appChrome() {
   $('#btnSettings').onclick = () => go('settings');
   $('#btnData').onclick = () => api('/api/open', { what: 'data' }).catch(e => toast(esc(e.message), { err: true }));
   $('#btnQuit').onclick = async () => {
+    if (P.sites.some(layoutDirty) && !await confirmBox('Unsaved layout', 'You have layout changes that are not saved. Quit anyway and lose them?', 'Quit', true)) return;
     if (JOB.cur && JOB.snap?.state === 'running' && !await confirmBox('Quit', 'A job is still running. Quit anyway?', 'Quit', true)) return;
     save(true); await new Promise(r => setTimeout(r, 400));
     try { await api('/api/quit', {}); } catch (e) { }

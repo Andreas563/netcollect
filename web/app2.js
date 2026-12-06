@@ -147,7 +147,8 @@ function renderTopology(m) {
         <div class="tb-group">
           <button class="btn sm" id="tbAdd" title="Add a device">＋ Device</button>
           <button class="btn sm ${ui.linkMode ? 'on' : ''}" id="tbLink" title="Draw a cable: click two switches">⟋ Cable</button>
-          <button class="btn sm ${ui.selMode ? 'on' : ''}" id="tbSelect" title="Select several devices: drag a box around them. Shift+drag works without this mode; Shift/Ctrl-click adds or removes one device.">⬚ Select</button>
+
+          <span id="layoutBar" class="row" style="gap:6px"></span>
           <span class="lbl">Layout</span><select id="tbView" title="Each layout keeps its own positions – move devices freely in any of them">${LAYOUTS.map(([k, l]) => `<option value="${k}" ${(s.layoutMode || 'free') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
           <button class="btn sm" id="tbLayout" title="${(s.layoutMode || 'free') === 'free' ? 'Arrange your free layout as a tree from the root bridge' : 'Calculate this layout again'}">↻ Re-arrange</button>
           ${(s.layoutMode || 'free') !== 'free' ? '<button class="btn sm" id="tbKeep" title="Use this arrangement as your Free layout too">Keep as free</button>' : ''}
@@ -202,13 +203,12 @@ function bindTopo() {
   $('#tbAdd').onclick = () => addSwitchDialog();
   $('#tbLink').onclick = () => { ui.linkMode = !ui.linkMode; ui.linkFrom = null; renderTopology($('#main')); };
   $('#tbLayout').onclick = () => rearrange();
-  bindFind();
+  bindFind(); updateLayoutBar();
   $('#tbView').onchange = e => switchLayout(e.target.value);
   if ($('#tbKeep')) $('#tbKeep').onclick = copyLayoutToFree;
   $('#tbFit').onclick = fit;
   $('#tbCols').onclick = e => columnsMenu(e.target);
   if ($('#tbCollectAll')) $('#tbCollectAll').onclick = () => collectAll();
-  $('#tbSelect').onclick = () => { ui.selMode = !ui.selMode; $('#tbSelect').classList.toggle('on', ui.selMode); $('#svg').style.cursor = ui.selMode ? 'crosshair' : ''; };
   $('#tbColor').onchange = e => { ui.colorBy = e.target.value; P.settings ||= {}; P.settings.colorBy = ui.colorBy; save(); drawTopo(); };
   $('#tbPorts').onchange = e => { ui.showPorts = e.target.checked; P.settings ||= {}; P.settings.showPorts = ui.showPorts; save(); drawTopo(); };
   $('#tbEnd').onchange = e => { ui.showEnd = e.target.checked; drawTopo(); };
@@ -228,15 +228,16 @@ function bindTopo() {
   svg.addEventListener('pointerup', onUp);
   svg.addEventListener('pointercancel', onUp);
   svg.addEventListener('wheel', onWheel, { passive: false });
-  svg.addEventListener('contextmenu', e => {
-    const n = e.target.closest('[data-node]'), lk = e.target.closest('[data-link]');
+  svg.addEventListener('contextmenu', e => e.preventDefault());
+  window.svgMenu = (target, x, y) => {
+    const e = { target, clientX: x, clientY: y };
+    const n = e.target.closest?.('[data-node]'), lk = e.target.closest?.('[data-link]');
     if (!n && !lk) return;
-    e.preventDefault();
     if (n) { const sw = swById(n.dataset.node); ui.sel = { type: 'sw', id: sw.id }; drawTopo(); renderPanel(); showCtx(e.clientX, e.clientY, deviceActions(sw), sw.hostname); }
     else { const l = P.links.find(x => x.id === lk.dataset.link); ui.sel = { type: 'link', id: l.id }; drawTopo(); renderPanel();
       showCtx(e.clientX, e.clientY, [{ key: 'edit', label: 'Edit ports / label', fn: () => linkDialog(l.a.sw, l.b.sw, l) }, { key: 'str', label: 'Straighten', fn: () => { l.bend = null; save(); drawTopo(); } },
         { key: 'del', label: 'Delete cable', cls: 'danger', fn: () => { P.links = P.links.filter(x => x !== l); ui.sel = null; save(); drawTopo(); renderPanel(); } }], 'Cable'); }
-  });
+   };
   svg.addEventListener('dblclick', e => {
     const h = e.target.closest('[data-handle]');
     if (h) { const l = P.links.find(x => x.id === h.dataset.handle); if (l) { l.bend = null; save(); drawTopo(); } return; }
@@ -250,8 +251,13 @@ function toWorld(e) {
   return { x: (e.clientX - r.left - v.x) / v.k, y: (e.clientY - r.top - v.y) / v.k };
 }
 function onDown(e) {
-  if (e.button !== 0) return;
   const s = site(); const w = toWorld(e);
+  // right (or middle) button: move the map; a right click without moving opens the menu (see onUp)
+  if (e.button === 2 || e.button === 1) {
+    drag = { type: 'pan', sx: e.clientX, sy: e.clientY, vx: s.view.x, vy: s.view.y, moved: false, right: e.button === 2, cx: e.clientX, cy: e.clientY, target: e.target };
+    $('#svg').setPointerCapture(e.pointerId); $('#svg').classList.add('panning'); e.preventDefault(); return;
+  }
+  if (e.button !== 0) return;
   const h = e.target.closest('[data-handle]'), n = e.target.closest('[data-node]'), lk = e.target.closest('[data-link]');
   if (ui.linkMode) {
     if (n) {
@@ -270,8 +276,8 @@ function onDown(e) {
   }
   else if (lk && !ui.bgEdit) { ui.sel = { type: 'link', id: lk.dataset.link }; drawTopo(); renderPanel(); return; }
   else if (ui.bgEdit && s.bg) drag = { type: 'bg', sx: e.clientX, sy: e.clientY, bx: s.bg.x, by: s.bg.y, moved: false };
-  else if ((ui.selMode || e.shiftKey) && !ui.bgEdit) drag = { type: 'marq', x0: w.x, y0: w.y, x1: w.x, y1: w.y, add: e.shiftKey || e.ctrlKey, moved: false };
-  else drag = { type: 'pan', sx: e.clientX, sy: e.clientY, vx: s.view.x, vy: s.view.y, moved: false };
+  // left button on empty space: drag a box to mark devices (Shift/Ctrl adds to the selection)
+  else drag = { type: 'marq', x0: w.x, y0: w.y, x1: w.x, y1: w.y, add: e.shiftKey || e.ctrlKey || e.metaKey, moved: false };
   $('#svg').setPointerCapture(e.pointerId);
   if (drag.type === 'pan') $('#svg').classList.add('panning');
 }
@@ -301,9 +307,10 @@ function onUp() {
     selectIds(hit, d.add); drawTopo(); renderPanel(); return;
   }
   if ((d.type === 'node' || d.type === 'group') && !d.moved) { ui.multi.clear(); ui.sel = { type: 'sw', id: d.sw.id }; drawTopo(); renderPanel(); return; }
-  if (d.type === 'pan' && !d.moved) { if (ui.sel || ui.multi.size) { ui.sel = null; ui.multi.clear(); drawTopo(); renderPanel(); } return; }
+  if (d.type === 'pan' && !d.moved) { if (d.right) svgMenu(d.target, d.cx, d.cy); return; }
   if (d.type === 'bend') renderPanel();
   if (d.moved || d.type === 'pan') save();
+  if (d.moved && d.type !== 'pan') updateLayoutBar();
 }
 function onWheel(e) {
   e.preventDefault();
@@ -372,20 +379,24 @@ function drawTopo() {
       ${l.label || l.media ? `<text x="${hx}" y="${hy - 9}" text-anchor="middle" class="pl" style="fill:#8a9aab">${esc(l.label || l.media)}</text>` : ''}
       <circle class="hdl" data-handle="${l.id}" cx="${hx}" cy="${hy}" r="6" fill="#0e1318" stroke="#3fb6a8" stroke-width="2" style="cursor:move"><title>Drag to bend the cable · double-click to straighten</title></circle>
     </g>`;
-    ends.push([A, l.a.port, pa, cx, cy], [B, l.b.port, pb, cx, cy]);
+    ends.push([A, l.a.port, pa, cx, cy, B], [B, l.b.port, pb, cx, cy, A]);
   }
   // port labels / role markers on top of links
   let E = '';
-  for (const [S, port, p, cx, cy] of ends) {
+  const apPorts = !!setting('nodeCols', {}).apIfName;
+  for (const [S, port, p, cx, cy, O] of ends) {
     let ux = cx - S.x, uy = cy - S.y; const ul = Math.hypot(ux, uy) || 1; ux /= ul; uy /= ul;
     const t = Math.min((nodeW(S) / 2) / Math.max(Math.abs(ux), 1e-6), (nodeH(S) / 2) / Math.max(Math.abs(uy), 1e-6));
-    const r = p?.role; const letter = r === 'Root' ? 'R' : r === 'Designated' ? 'D' : r === 'Alternate' ? 'A' : r === 'Backup' ? 'B' : '';
+    // no role letters on cables to access points and other end devices – only between switches
+    const endDev = d => d && (d.kind === 'ap' || (d.kind && d.kind !== 'switch' && !d.data?.stp));
+    const r = endDev(O) || endDev(S) ? '' : p?.role; const letter = r === 'Root' ? 'R' : r === 'Designated' ? 'D' : r === 'Alternate' ? 'A' : r === 'Backup' ? 'B' : '';
     if (letter) {
       const fx = S.x + ux * (t + 9), fy = S.y + uy * (t + 9);
       const fill = letter === 'R' ? '#e3a83f' : letter === 'D' ? '#2a8c81' : '#e5574f';
       E += `<g><circle cx="${fx}" cy="${fy}" r="7.5" fill="${fill}" stroke="#0e1318" stroke-width="1.5"/><text x="${fx}" y="${fy + 3.6}" text-anchor="middle" font-size="10" font-weight="700" fill="#0e1318">${letter}</text><title>${esc(S.hostname)} ${esc(port)}: ${r} / ${p.state}${p.tcnRx != null ? `\nTCN rx ${fmtN(p.tcnRx)} / tx ${fmtN(p.tcnTx)}` : ''}</title></g>`;
     }
-    if (ui.showPorts && port) {
+    // port names on cables to access points only when ticked under Columns › Access points
+    if (ui.showPorts && port && (apPorts || (S.kind !== 'ap' && O?.kind !== 'ap'))) {
       const side = Math.abs(ux) > Math.abs(uy) ? -1 : 1; // nudge label off the cable
       const lx = S.x + ux * (t + (letter ? 30 : 16)) + (-uy) * 11 * side, ly = S.y + uy * (t + (letter ? 30 : 16)) + ux * 11 * side + 3.5;
       E += `<text x="${lx}" y="${ly}" text-anchor="middle" class="pl">${esc(port)}</text>`;
@@ -425,26 +436,9 @@ function drawTopo() {
     else if (ui.colorBy === 'role') fill = ROLECOL[S.role] || ROLECOL.other;
     else if (ui.colorBy === 'stp') fill = isRoot ? th.root : I && Object.values(I.ports).some(p => ['Alternate', 'Backup'].includes(p.role)) ? th.blockedNode : th.node;
     const stroke = isSel ? '#3fb6a8' : isRoot ? '#e3a83f' : S.rogue ? '#e5574f' : kind === 'firewall' ? '#c2566b' : kind === 'router' ? '#a07be0' : kind === 'ap' ? '#4c9be8' : S.stub ? '#5f6f80' : th.nodeStroke;
-    const lines = nodeLines(S, I); const H = nodeH(S);
-    const x = S.x - W / 2, y = S.y - H / 2;
-    const tag = kind === 'firewall' ? 'FIREWALL' : kind === 'router' ? 'ROUTER / GW' : S.rogue ? 'UNKNOWN' : S.data?.l3?.isL3 ? 'L3' : '';
-    const tagCol = kind === 'firewall' ? '#c2566b' : kind === 'router' ? '#a07be0' : S.rogue ? '#e5574f' : '#4c9be8';
-    N += `<g class="nd" data-node="${S.id}" transform="translate(${x},${y})" style="cursor:${ui.linkMode ? 'crosshair' : 'grab'}" ${findDim(S) ? 'opacity=".18"' : S.stub ? 'opacity=".85"' : ''}>
-      <rect class="box" width="${W}" height="${H}" rx="${kind === 'switch' ? 8 : 18}" fill="${fill}" stroke="${stroke}" stroke-width="${isSel || isRoot || S.rogue ? 2.2 : 1.2}" ${S.stub || S.rogue ? 'stroke-dasharray="5 4"' : ''}/>
-      ${kind === 'switch' ? `<rect x="0" y="0" width="5" height="${H}" rx="2" fill="${VCOLOR[S.vendor || '']}"/>` : ''}
-      <g transform="translate(${kind === 'switch' ? 12 : 9},14)">${deviceGlyph(kind, kind === 'switch' ? (VCOLOR[S.vendor || ''] || '#8a9aab') : null)}</g>
-      <text x="46" y="19" font-size="12.5" font-weight="650" fill="${th.text}">${esc(lines[0])}</text>
-      ${lines.slice(1).map((l, i) => `<text x="46" y="${34 + i * 15}" font-size="${i ? 10 : 10.5}" fill="${i ? th.sub2 : th.sub}">${esc(l)}</text>`).join('')}
-      ${tag ? `<g transform="translate(${isRoot || I?.tcCount >= 1000 ? W - 30 - tag.length * 6.6 - 22 : W - tag.length * 6.6 - 14},-9)"><rect width="${tag.length * 6.6 + 12}" height="17" rx="8.5" fill="${tagCol}"/><text x="${(tag.length * 6.6 + 12) / 2}" y="12.5" text-anchor="middle" font-size="10" font-weight="800" fill="#0e1318">${tag}</text></g>` : ''}
-      ${isRoot ? `<g transform="translate(${W - 22},-9)"><rect width="30" height="17" rx="8.5" fill="#e3a83f"/><text x="15" y="12.5" text-anchor="middle" font-size="10" font-weight="800" fill="#0e1318">ROOT</text></g>` : ''}
-      ${S.ip && PING[S.ip] ? `<circle cx="${W - 11}" cy="${H - 11}" r="4.5" fill="${PING[S.ip].ms >= 0 ? '#3fcf8e' : '#e5574f'}" stroke="#0e1318" stroke-width="1.5"><title>${PING[S.ip].ms >= 0 ? 'Ping ' + PING[S.ip].ms + ' ms' : 'No ping reply'} (${new Date(PING[S.ip].t).toLocaleTimeString()})</title></circle>` : ''}
-      ${driftInfo(S)?.bad ? `<g transform="translate(-8,${H - 9})"><rect width="58" height="17" rx="8.5" fill="#e5574f"/><text x="29" y="12.5" text-anchor="middle" font-size="10" font-weight="800" fill="#0e1318">⏱ CLOCK</text><title>Clock is ${fmtSec(driftInfo(S).sec).trim()} off</title></g>` : ''}
-      ${ifBad(S).length ? `<g transform="translate(-8,-9)"><rect width="${String(ifBad(S).length).length * 7 + 26}" height="17" rx="8.5" fill="${ifBad(S).some(o => o.sev === 'crit') ? '#e5574f' : '#c98a2b'}"/><text x="${(String(ifBad(S).length).length * 7 + 26) / 2}" y="12.5" text-anchor="middle" font-size="10" font-weight="800" fill="#0e1318">⚠ ${ifBad(S).length}</text><title>${ifBad(S).length} interface(s) need attention</title></g>` : ''}
-      ${I?.tcCount >= 1000 && !isRoot ? `<g transform="translate(${W - 30},-9)"><rect width="38" height="17" rx="8.5" fill="${I.tcCount >= 10000 ? '#e5574f' : '#c98a2b'}"/><text x="19" y="12.5" text-anchor="middle" font-size="10" font-weight="700" fill="#0e1318">${fmtK(I.tcCount)}</text></g>` : ''}
-      <title>${esc(S.hostname)}${S.ip ? '\n' + esc(S.ip) : ''}${I ? `\nRoot port: ${I.rootPort || (isRoot ? '(root)' : '–')}\nTC: ${fmtN(I.tcCount)}` : ''}${S.ip ? '\nDouble-click to open an SSH session' : ''}</title>
-    </g>`;
+    N += nodeSvg(S, { I, isRoot, isSel, fill, stroke, th, instId: id });
   }
-  $('#glinks').innerHTML = L; $('#gend').innerHTML = EP + E; $('#gnodes').innerHTML = N;
+  $('#glinks').innerHTML = pairOutlines(sws) + L; $('#gend').innerHTML = EP + E; $('#gnodes').innerHTML = N;
   // legend
   const lg = $('#legend');
   if (lg) lg.innerHTML = `<span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="#3fb6a8" stroke-width="2.5"/></svg>Forwarding</span>
@@ -607,7 +601,7 @@ function panelSwitch(el, sw) {
   const kindName = { switch: 'Switch', router: 'Router / gateway', firewall: 'Firewall', ap: 'Access point' }[sw.kind || 'switch'];
   const S = {};
   S.findings = myIns.length ? secHtml('findings', 'findings', 'Findings', `<span class="badge ${myIns.some(x => x.sev === 'crit') ? 'crit' : myIns.some(x => x.sev === 'warn') ? 'warn' : 'info'}">${myIns.length}</span>`,
-    myIns.map(x => `<div class="ins ${x.sev}" style="padding:7px 10px;margin-bottom:6px"><div class="tt" style="font-size:12.5px">${esc(insTitle(x, sw))}</div>${x.list ? clip(`<pre style="margin:6px 0 0">${esc(x.list)}</pre>`, 5) : ''}</div>`).join('') + `<button class="btn sm" onclick="go('insights')">Open all insights</button>`, true) : '';
+    myIns.map(x => `<div class="ins ${x.sev}" style="padding:7px 10px;margin-bottom:6px"><div class="tt" style="font-size:12.5px">${esc(insTitle(x, sw))}</div>${insBody(x, 5)}</div>`).join('') + `<button class="btn sm" onclick="go('insights')">Open all insights</button>`, true) : '';
   S.details = secHtml('details', 'details', 'Device', '', `<div class="kv">
       <div>Hostname</div><div><input type="text" data-f="hostname" value="${esc(sw.hostname)}"></div>
       <div>Mgmt IP</div><div><input type="text" data-f="ip" value="${esc(sw.ip || '')}" placeholder="needed to collect / SSH"></div>
