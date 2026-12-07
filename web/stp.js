@@ -208,7 +208,8 @@ function stpInspector(M, i) {
       <dt>Uplink (root port)</dt><dd>${esc(I.rootPort || (M.R.sw?.id === S.id ? 'none – root bridge' : '–'))}${par ? ` → <a data-stpgo="${par.id}">${esc(stpShort(par))}</a>` : ''}</dd>
       <dt>Cost to root</dt><dd>${I.rootCost ?? '–'}</dd>
       <dt>Bridge priority</dt><dd>${I.bridgePrio ?? '–'}</dd>
-      <dt>Topology changes</dt><dd>${I.tcCount != null ? fmtN(I.tcCount) : '–'} · last ${I.tcLastSec != null ? fmtAgo(I.tcLastSec) + ' ago' : esc(I.tcLast || '–')}</dd>` : `<dt>STP</dt><dd>${S.data ? 'no spanning-tree data' : 'not collected – seen via LLDP'}</dd>`}
+      <dt>Topology changes</dt><dd>${I.tcCount != null ? fmtN(I.tcCount) : '–'} · last ${I.tcLastSec != null ? fmtAgo(I.tcLastSec) + ' ago' : esc(I.tcLast || '–')}</dd>
+      ${(() => { const r = M.tc?.rows.find(x => x.S === S); if (!r?.src) return ''; const e = r.end; return `<dt>TCs arrive on</dt><dd>${esc(r.src.port)}${r.nb ? ` → <a data-stpgo="${r.nb.id}">${esc(stpShort(r.nb))}</a>` : ''} (${{ up: 'from the root side', down: 'from below', local: 'start here', none: '' }[r.dir]})</dd>${e && e.sw !== S ? `<dt>TCs start at</dt><dd><a data-stpgo="${e.sw.id}">${esc(stpShort(e.sw))}</a>${e.port ? ' port ' + esc(e.port) : ''}</dd>` : ''}`; })()}` : `<dt>STP</dt><dd>${S.data ? 'no spanning-tree data' : 'not collected – seen via LLDP'}</dd>`}
     </dl>
     <div><h3>Links</h3><div class="links">${rows || '<span class="st">No links collected</span>'}</div></div>
     <div class="row" style="gap:6px"><button class="btn sm" data-goto="${S.id}">Show in Topology</button>${ins.length ? '<button class="btn sm" onclick="go(\'insights\')">All insights</button>' : ''}</div>`;
@@ -245,6 +246,7 @@ function renderStpView(box) {
       <aside class="sv-panel" id="stpPanel" aria-live="polite"></aside>
     </div>
     <p class="sv-foot">Grey dashed boxes: switches seen via LLDP but not collected. Port pairs next to the core show <i>switch port ↔ core port</i>. Colours: MST settings = region name, revision and instance mapping as configured; Effective region = switches that are connected and share the same settings.</p>
+    <div id="stpTc"></div>
   </div>`;
   const panel = $('#stpPanel', box), svg = $('#stpSvg', box), diag = $('#stpDiag', box);
   const showPanel = () => {
@@ -254,8 +256,10 @@ function renderStpView(box) {
   };
   const select = i => { ui.stpSel = i; $$('.node', svg || box).forEach(g => g.classList.toggle('sel', g.dataset.stpn === i)); showPanel(); };
   const reveal = i => { const P = M.pos[i]; if (!P || !svg) return; const s = svg.getBoundingClientRect().width / M.W; diag.scrollTo({ left: Math.max(0, P.x * s - diag.clientWidth / 3), top: Math.max(0, P.y * s - diag.clientHeight / 2), behavior: 'smooth' }); };
+  let TCA = null;
+  try { TCA = renderTcSection($('#stpTc', box), M, ui.stpTrail); } catch (e) { console.error(e); }
   const applyRing = () => {
-    if (!svg) return; const r = M.rings.find(x => x.n === ui.stpRing);
+    if (!svg) return; const r = M.rings.find(x => x.n === ui.stpRing) || (ui.stpTrail && TCA ? TCA.origins.find(o => o.n === ui.stpTrail) : null);
     svg.classList.toggle('dim', !!r);
     $$('.node', svg).forEach(g => g.classList.toggle('on', !!r && r.members.has(g.dataset.stpn)));
     $$('[data-pair]', svg).forEach(p => p.classList.toggle('on', !!r && (r.pairs.has(p.dataset.pair) || r.pairs.has(p.dataset.pair2))));
@@ -266,10 +270,137 @@ function renderStpView(box) {
   $$('.node', svg || box).forEach(g => { g.onclick = () => select(g.dataset.stpn); g.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(g.dataset.stpn); } }; g.ondblclick = () => go('topology', g.dataset.stpn); });
   $$('[data-stpmode]', box).forEach(b => b.onclick = () => { ui.stpMode = b.dataset.stpmode; renderStpView(box); });
   $$('[data-stpzoom]', box).forEach(b => b.onclick = () => { ui.stpZoom = b.dataset.stpzoom; $$('[data-stpzoom]', box).forEach(x => x.setAttribute('aria-pressed', x === b)); size(); });
-  $$('[data-stpring]', box).forEach(b => b.onclick = () => { const n = +b.dataset.stpring; ui.stpRing = ui.stpRing === n ? null : n; ui.stpSel = null; $$('[data-stpring]', box).forEach(x => x.setAttribute('aria-pressed', +x.dataset.stpring === ui.stpRing)); $$('.node', svg).forEach(g => g.classList.remove('sel')); applyRing(); showPanel(); });
+  $$('[data-tchl]', box).forEach(b => b.onclick = () => { const n = +b.dataset.tchl; ui.stpTrail = ui.stpTrail === n ? null : n; ui.stpRing = null; renderStpView(box); if (ui.stpTrail) $('#stpDiag', box)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+  $$('[data-stpring]', box).forEach(b => b.onclick = () => { const n = +b.dataset.stpring; ui.stpRing = ui.stpRing === n ? null : n; ui.stpTrail = null; ui.stpSel = null; $$('[data-stpring]', box).forEach(x => x.setAttribute('aria-pressed', +x.dataset.stpring === ui.stpRing)); $$('.node', svg).forEach(g => g.classList.remove('sel')); applyRing(); showPanel(); });
   $('#stpQ', box).oninput = e => {
     const q = e.target.value.trim().toLowerCase(); if (!q) return;
     const hit = M.sws.find(S => stpShort(S).toLowerCase().includes(q) || S.hostname.toLowerCase().includes(q) || (S.ip || '').includes(q));
     if (hit && M.pos[hit.id]) { select(hit.id); reveal(hit.id); }
   };
+}
+
+/* ---------- topology changes: where do they start? ----------
+   For every switch: how many TCs, when the last one was, and which port they arrive on (the port that received the
+   most TCNs, or "last TC from"). Following that port hop by hop leads to where they start (traceTc). Switches whose
+   last TC happened within a few seconds of each other were hit by the same event. */
+function tcClock(S, id) {
+  const I = inst(S, id); if (!I || I.tcLastSec == null || !S.data?.collected) return null;
+  const t = Date.parse(String(S.data.collected).replace(' ', 'T')); return isNaN(t) ? null : t - I.tcLastSec * 1000;
+}
+function tcAnalysis(M) {
+  const id = M.id;
+  const isRoot = (S, port) => { const I = inst(S, id); const rp = I?.rootPort; if (!rp) return false; return samePort(port, rp) || (lagOf(S, port) && samePort(lagOf(S, port), rp)); };
+  const rows = M.sws.filter(S => inst(S, id)?.tcCount != null).map(S => {
+    const I = inst(S, id), src = tcSourcePort(S, id);
+    let dir = 'none', nb = null;
+    if (src) {
+      const l = findLink(S.siteId, S.id, src.port); nb = l ? swById(l.a.sw === S.id ? l.b.sw : l.a.sw) : null;
+      dir = isRoot(S, src.port) ? 'up' : nb && (!nb.kind || nb.kind === 'switch') ? 'down' : 'local';
+    }
+    const trail = traceTc(S, id); const end = trail[trail.length - 1];
+    return { S, I, tc: I.tcCount, rate: tcRate(S, id), last: I.tcLastSec, clock: tcClock(S, id), src, dir, nb, trail, end, depth: M.pos[S.id]?.d ?? 99 };
+  });
+  // where the trails end = where TCs start
+  const og = {};
+  for (const r of rows) {
+    if (!r.tc || !r.end) continue;
+    if (r.end.end === 'no-tc-data' && r.trail.length < 2) continue;   // a switch without per-port counters is not a source by itself
+    const e = r.end, key = e.sw.id + '|' + (e.port || e.end);
+    const o = (og[key] ||= { key, sw: e.sw, port: e.port || '', end: e.end, hits: [], tcs: 0, pairs: new Set(), members: new Set() });
+    o.hits.push(r); o.tcs += r.tc;
+    for (const st of r.trail) { o.members.add(st.sw.id); if (st.next) { o.pairs.add(st.sw.id + '|' + st.next.id); o.pairs.add(st.next.id + '|' + st.sw.id); o.members.add(st.next.id); } }
+  }
+  const origins = Object.values(og).filter(o => o.tcs > 0).sort((a, b) => b.hits.length - a.hits.length || b.tcs - a.tcs);
+  origins.forEach((o, i) => { o.n = i + 1; });
+  // same event: last TC within 10 s on several switches
+  const timed = rows.filter(r => r.clock != null).sort((a, b) => a.clock - b.clock); const events = [];
+  for (const r of timed) { const ev = events[events.length - 1]; if (ev && r.clock - ev.t1 <= 10000) { ev.list.push(r); ev.t1 = r.clock; } else events.push({ t0: r.clock, t1: r.clock, list: [r] }); }
+  const evs = events.filter(e => e.list.length >= 2).map(e => {
+    const start = e.list.find(r => r.dir === 'local') || e.list.filter(r => r.dir !== 'up').sort((a, b) => b.depth - a.depth)[0] || e.list[0];
+    return { ...e, start };
+  }).sort((a, b) => b.t1 - a.t1);
+  // root guard: designated downlinks from the core / root bridge towards other switches
+  const top = new Set([...M.coreIds, ...(M.R.sw ? [M.R.sw.id] : [])]); const rg = [];
+  for (const k of M.links) for (const [A, B, pa] of [[k.A, k.B, k.l.a.port], [k.B, k.A, k.l.b.port]]) {
+    if (!top.has(A.id) || top.has(B.id) || !inst(A, id)) continue;
+    const p = stpPort(A, pa, id); if (!p || p.role !== 'Designated') continue;
+    const cfg = A.data?.ports?.[normPort(pa)] || A.data?.ports?.[normPort(lagOf(A, pa))] || {};
+    rg.push({ A, B, port: lagOf(A, pa) || pa, has: !!(p.rootGuard || cfg.rootGuard), tcnGuard: !!(p.tcnGuard || cfg.tcnGuard) });
+  }
+  return { rows, origins, events: evs, rootGuard: rg };
+}
+function fixRootGuard(vendor, ports) {
+  const ps = [...new Set(ports)];
+  switch (vendor) {
+    case 'arubacx': return 'configure terminal\n' + ps.map(p => `interface ${p}\n    spanning-tree root-guard\n    exit`).join('\n') + '\nend';
+    case 'aruba': return `configure\nspanning-tree ${ps.join(',')} root-guard\nexit`;
+    case 'cisco': return 'configure terminal\n' + ps.map(p => `interface ${p}\n spanning-tree guard root\n exit`).join('\n') + '\nend';
+    case 'fortinet': return 'config switch interface\n' + ps.map(p => `    edit "${p}"\n        set stp-root-guard enabled\n    next`).join('\n') + '\nend';
+    default: return '';
+  }
+}
+function fixTcnGuard(vendor, ports) {
+  const ps = [...new Set(ports)];
+  switch (vendor) {
+    case 'arubacx': return 'configure terminal\n' + ps.map(p => `interface ${p}\n    spanning-tree tcn-guard\n    exit`).join('\n') + '\nend';
+    case 'aruba': return `configure\nspanning-tree ${ps.join(',')} tcn-guard\nexit`;
+    default: return '';
+  }
+}
+function tcAdvice(o, M) {
+  const S = o.sw, v = S.vendor, p = o.port;
+  if (o.end === 'not-collected') return { txt: `The trail goes into ${S.hostname}, which is not collected. Collect it next to follow the TCs further.` };
+  if (o.end === 'no-tc-data') return { txt: `${S.hostname} has no per-port TC counters. Run “show spanning-tree detail” there (or collect it with the detail commands) to see which port the TCs arrive on.` };
+  if (o.end === 'loop') return { txt: 'The TCs arrive from several directions (the trail goes in a circle). Look at the switches with the most TCs and the most recent TC first.' };
+  if (o.end === 'edge') {
+    const sp = stpPort(S, p, M.id), n = lldpOn(S, p), isSw = n && looksLikeSwitchNeighbor(S, n);
+    const ifo = S.data?.ifs?.[normPort(p)], lk = findLink(S.siteId, S.id, p), dev = lk ? swById(lk.a.sw === S.id ? lk.b.sw : lk.a.sw) : null;
+    const facts = [sp?.edge ? 'it is an edge port' : 'it is <b>not</b> an edge port', n ? `LLDP neighbour ${esc(n.sysName || n.chassis)}` : dev ? `cabled to ${esc(dev.hostname)}${dev.kind ? ' (' + esc(dev.kind) + ')' : ''}` : 'no LLDP neighbour', ifo?.sev ? 'the interface has errors – see Interfaces' : ''].filter(Boolean).join(', ');
+    if (isSw) return { txt: `Port ${p} on ${S.hostname} leads to ${n.sysName || n.chassis}, a switch that is not collected (${facts}). The TCs start in or behind it – collect it, or check that link for flapping. Root guard on ${p} keeps that switch from taking over the root role; TCN guard stops its TCs from spreading (only after you know why it sends them).`, fix: [fixRootGuard(v, [p]), fixTcnGuard(v, [p])].filter(Boolean).join('\n\n') };
+    return { txt: `Port ${p} on ${S.hostname} is where the TCs start (${facts}). A host, phone or AP port that goes up/down sends a TC to the whole tree unless it is an edge port. Make it an edge port with BPDU guard; if it is an uplink to an unmanaged switch, check it for flapping and consider TCN guard.`, fix: fixEdge(v, [p]) };
+  }
+  return { txt: '' };
+}
+
+function renderTcSection(box, M, hl) {
+  const A = tcAnalysis(M); M.tc = A;
+  const dirTxt = { up: '<span class="badge">from the root side</span>', down: '<span class="badge warn">from below</span>', local: '<span class="badge crit">starts here</span>', none: '<span class="muted">–</span>' };
+  const clk = t => t == null ? '' : new Date(t).toLocaleString('da-DK', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const top = A.rows.filter(r => r.tc > 0).sort((a, b) => b.tc - a.tc);
+  const missingRg = A.rootGuard.filter(x => !x.has);
+  box.innerHTML = `<h2 style="margin:22px 0 4px">Topology changes – where they start</h2>
+    <p class="lead">Each switch counts the topology changes (TCs) it has seen and the port they arrived on. TCs that arrive on the root port come from elsewhere; TCs that arrive on a port towards another switch come from that branch; TCs that start on a host port start right there. Following the ports hop by hop leads to where they start. Counters are since boot – compare switches with similar uptime.</p>
+    ${A.origins.length ? `<div class="tco">${A.origins.slice(0, 8).map(o => {
+      const ad = tcAdvice(o, M);
+      return `<div class="tco-c"><div class="row" style="gap:8px;align-items:baseline"><b>Source ${o.n}</b><span class="mono">${esc(o.sw.hostname)}${o.port ? ' · port ' + esc(o.port) : ''}</span>
+        <span class="muted" style="margin-left:auto">${o.hits.length} switch${o.hits.length > 1 ? 'es' : ''} · ${fmtN(o.tcs)} TCs</span></div>
+        <div class="muted" style="font-size:12px;margin:4px 0">Trail: ${o.hits.slice().sort((a, b) => b.trail.length - a.trail.length || b.tc - a.tc).slice(0, 1).map(r => r.trail.map(t => esc(stpShort(t.sw)) + (t.port ? ` <span class="mono">${esc(t.port)}</span>` : '')).join(' → ')).join('')}</div>
+        <div style="font-size:12.5px">${ad.txt}</div>
+        <div class="row" style="gap:6px;margin-top:6px"><button class="btn sm" data-tchl="${o.n}" aria-pressed="${hl === o.n}">${hl === o.n ? 'Hide in drawing' : 'Show in drawing'}</button>${ad.fix ? `<button class="btn sm" data-tcfix="${o.n}">🛠 Suggested fix</button>` : ''}<button class="btn sm" data-goto="${o.sw.id}">Show in Topology</button></div></div>`;
+    }).join('')}</div>` : '<p class="muted">No topology-change counters in the collected output yet.</p>'}
+    ${A.events.length ? `<h3 class="tch">Same event – last TC within 10 seconds on several switches</h3><div class="tbl-wrap"><table class="t"><thead><tr><th>Time (from collection time and “last TC … ago”)</th><th>Switches</th><th>Probably started at</th></tr></thead><tbody>
+      ${A.events.slice(0, 10).map(e => `<tr><td class="mono">${esc(clk(e.t0))}${e.t1 - e.t0 > 999 ? ' – ' + esc(clk(e.t1).slice(-8)) : ''}</td><td>${e.list.map(r => swLink(r.S)).join(', ')}</td><td>${swLink(e.start.S)}${e.start.src ? ` port <span class="mono">${esc(e.start.src.port)}</span>` : ''} ${dirTxt[e.start.dir]}</td></tr>`).join('')}</tbody></table></div>
+      <p class="muted" style="font-size:12px">The time is only as exact as the switch clocks and the collection time – switches collected minutes apart can still be compared, because each “last TC … ago” is counted from its own collection.</p>` : ''}
+    <h3 class="tch">TCs per switch</h3>
+    <div class="tbl-wrap"><table class="t"><thead><tr><th>Switch</th><th>TCs</th><th>Per day</th><th>Last TC</th><th>Arrive on</th><th>Direction</th><th>Leads to</th></tr></thead><tbody>
+    ${top.slice(0, 200).map(r => `<tr><td>${swLink(r.S)}</td><td class="mono">${fmtN(r.tc)}</td><td class="mono">${r.rate != null ? fmtN(Math.round(r.rate)) : '–'}</td><td>${r.last != null ? fmtAgo(r.last) + ' ago' : esc(r.I.tcLast || '–')}${r.clock ? `<div class="muted mono" style="font-size:11px">${esc(clk(r.clock))}</div>` : ''}</td>
+      <td>${r.src ? `<span class="mono">${esc(r.src.port)}</span>${r.src.n != null ? ` <span class="muted">(${fmtN(r.src.n)} TCN)</span>` : ''}${r.nb ? ' → ' + swLink(r.nb) : ''}` : '<span class="muted">no per-port counters</span>'}</td>
+      <td>${dirTxt[r.dir]}</td><td>${r.end && r.end.sw !== r.S ? swLink(r.end.sw) + (r.end.port ? ` <span class="mono">${esc(r.end.port)}</span>` : '') : r.dir === 'local' ? 'here' : '–'}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">No topology changes counted.</td></tr>'}</tbody></table></div>
+    <h3 class="tch">Root guard on the core's downlinks</h3>
+    <p class="muted" style="font-size:12.5px;margin-top:0">Root guard on a designated port stops the switch behind it from ever becoming the root (a superior BPDU puts the port in root-inconsistent state). It belongs on the core / root bridge ports towards access branches, where the path to the root never has to go through the branch. It does <b>not</b> stop topology changes – for that, fix the source (edge + BPDU guard on host ports); TCN guard (Aruba) stops TCs from a branch but also stops MAC flushes there, so use it only when you know why the branch sends them. Do not put root guard on ports in a ring that must take over as root port if a link fails.</p>
+    ${A.rootGuard.length ? `<div class="tbl-wrap"><table class="t"><thead><tr><th>Core / root switch</th><th>Port</th><th>Towards</th><th>Root guard</th><th>TCN guard</th></tr></thead><tbody>
+      ${A.rootGuard.map(x => `<tr><td>${swLink(x.A)}</td><td class="mono">${esc(x.port)}</td><td>${swLink(x.B)}</td><td>${x.has ? '<span class="badge ok">on</span>' : '<span class="badge warn">off</span>'}</td><td>${x.tcnGuard ? '<span class="badge ok">on</span>' : '<span class="muted">off</span>'}</td></tr>`).join('')}</tbody></table></div>
+      ${missingRg.length ? `<div class="row" style="margin-top:8px"><button class="btn sm" id="rgFix">🛠 Suggested fix – root guard on ${missingRg.length} downlink(s)</button></div>` : ''}`
+      : `<p class="muted">No designated downlinks found on a collected core / root switch${M.cores.some(c => !inst(c, M.id)) ? ' – the cores have no spanning-tree data in the collection (e.g. FortiSwitch managed by FortiGate). Set root guard on the FortiSwitch ports towards the access switches in the FortiGate, or on the access switches’ uplinks use loop-protect / BPDU guard where it fits.' : '.'}</p>`}`;
+  bindGoto(box);
+  $$('[data-tcfix]', box).forEach(b => b.onclick = () => { const o = A.origins.find(x => x.n === +b.dataset.tcfix); const ad = tcAdvice(o, M); fixDialog({ sev: 'warn', title: `Topology changes start at ${o.sw.hostname}${o.port ? ' port ' + o.port : ''}`, who: [o.sw.id], fix: ad.fix }); });
+  if ($('#rgFix', box)) $('#rgFix', box).onclick = () => {
+    const by = {}; for (const x of missingRg) (by[x.A.id] ||= []).push(x.port);
+    const ids = Object.keys(by);
+    modal({ title: 'Suggested fix – root guard', width: 760, body: `<p class="muted" style="font-size:12.5px;margin-top:0">⚠ NETCOLLECT never changes your switches – it only collects and pings. Review the commands and run them yourself, preferably in a maintenance window. Only use them on ports towards access branches that never need to carry the path to the root.</p>` +
+      ids.map((i, n) => { const S = swById(i); return `<div style="margin-top:10px"><div class="row" style="gap:8px"><b>${esc(S.hostname)}</b><button class="btn sm" data-copy="rgx${n}">Copy</button></div><pre class="cli" id="rgx${n}">${esc(fixRootGuard(S.vendor, by[i]) || '! no CLI template for this vendor')}</pre></div>`; }).join(''),
+      buttons: [{ label: 'Close', cls: 'primary' }] });
+    setTimeout(() => $$('[data-copy]').forEach(b => b.onclick = () => { navigator.clipboard?.writeText($('#' + b.dataset.copy).textContent); toast('Copied.'); }), 30);
+  };
+  return A;
 }

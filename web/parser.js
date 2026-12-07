@@ -147,6 +147,7 @@ const Parser = (() => {
           if (/bpdu-filter/.test(m[2])) o.bpduFilter = true;
           if (/root-guard/.test(m[2])) o.rootGuard = true;
           if (/loop-guard/.test(m[2])) o.loopGuard = true;
+          if (/tcn-guard/.test(m[2])) o.tcnGuard = true;
         }
         continue;
       }
@@ -215,6 +216,7 @@ const Parser = (() => {
         else if (/spanning-tree bpdufilter enable|spanning-tree bpdu-filter/i.test(t)) cur.bpduFilter = true;
         else if (/spanning-tree bpdu-guard|spanning-tree bpduguard enable|bpdu-protection/i.test(t)) cur.bpduGuard = true;
         else if (/spanning-tree root-guard|spanning-tree guard root/i.test(t)) cur.rootGuard = true;
+        else if (/spanning-tree tcn-guard/i.test(t)) cur.tcnGuard = true;
         else if (/spanning-tree loop-guard|spanning-tree guard loop/i.test(t)) cur.loopGuard = true;
         else if (/^loop-protect\b/i.test(t)) cur.loopProtect = true;
         else if ((m = t.match(/^(?:vlan access|switchport access vlan)\s+(\d+)/i))) { cur.access = m[1]; cur.mode ||= 'access'; }
@@ -853,7 +855,7 @@ const Parser = (() => {
     out.bpduTimer = cfg && cfg.stp.bpduTimer || null;
     // per-port derived info
     for (const I of Object.values(out.stp.instances)) for (const p of Object.values(I.ports)) {
-      const c = out.ports[p.key]; if (c) { p.desc = c.desc; p.cfgEdge = c.edge; p.bpduGuard = c.bpduGuard; p.bpduFilter = c.bpduFilter; p.rootGuard = c.rootGuard; p.loopGuard = c.loopGuard; p.loopProtect = c.loopProtect; }
+      const c = out.ports[p.key]; if (c) { p.desc = c.desc; p.cfgEdge = c.edge; p.bpduGuard = c.bpduGuard; p.bpduFilter = c.bpduFilter; p.rootGuard = c.rootGuard; p.tcnGuard = c.tcnGuard; p.loopGuard = c.loopGuard; p.loopProtect = c.loopProtect; }
     }
     return out;
   }
