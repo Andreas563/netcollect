@@ -566,7 +566,7 @@ function keepPairsTogether(list) {
     const Pp = mcPeer(S); if (!Pp || !list.includes(Pp)) continue;
     done.add(S.id); done.add(Pp.id);
     const [a, b] = [S, Pp].sort((x, y) => (x.data.mclag.role === 'primary' ? -1 : y.data.mclag.role === 'primary' ? 1 : x.hostname.localeCompare(y.hostname)));
-    if (schemOn()) { b.x = a.x; b.y = a.y + SCHEM_H + 14; }
+    if (schemOn()) { b.x = Math.round(a.x - schemW(a) / 2 + schemW(b) / 2); b.y = a.y + SCHEM_H + 14; }
     else { const cx = (a.x + b.x) / 2, cy = Math.min(a.y, b.y), gap = (nodeW(a) + nodeW(b)) / 2 + 50; a.x = Math.round(cx - gap / 2); b.x = Math.round(cx + gap / 2); a.y = b.y = cy; }
   }
 }
@@ -664,14 +664,28 @@ function stpTree(sws) {
   }
   return { parent, ports, root: start };
 }
+const isCoreSw = S => S.role === 'core' || /(^|[^a-z])core([^a-z]|$)/i.test(S.hostname || '');
+/** the tree the schematic draws: stack peers fold into one level, and core switches are the first column */
+function schemTree(sws) {
+  const { parent, ports, root } = stpTree(sws);
+  for (const x of sws) { const p = parent[x.id]; if (p && mcPeer(x)?.id === p) { if (parent[p]) { parent[x.id] = parent[p]; const l = siteLinks().find(l => (l.a.sw === x.id && l.b.sw === parent[p]) || (l.b.sw === x.id && l.a.sw === parent[p])); ports[x.id] = l ? { link: l.id, mine: l.a.sw === x.id ? l.a.port : l.b.port, theirs: l.a.sw === x.id ? l.b.port : l.a.port } : { link: null }; } else { delete parent[x.id]; delete ports[x.id]; } } }
+  const cores = sws.filter(s => s.kind !== 'ap' && isCoreSw(s)).sort((a, b) => (a === root ? -1 : b === root ? 1 : a.hostname.localeCompare(b.hostname)));
+  if (!cores.length || cores.every(c => !parent[c.id])) return { parent, ports, root, cores };
+  // turn the tree around so it grows from the cores
+  const adj = {};
+  for (const [c, p] of Object.entries(parent)) { const pi = ports[c] || {}; (adj[c] ||= {})[p] = pi; (adj[p] ||= {})[c] = { link: pi.link, mine: pi.theirs, theirs: pi.mine }; }
+  const np = {}, nports = {}, seen = new Set(cores.map(c => c.id)), q = cores.map(c => c.id);
+  while (q.length) { const c = q.shift(); for (const o of Object.keys(adj[c] || {})) { if (seen.has(o)) continue; seen.add(o); np[o] = c; nports[o] = adj[o][c]; q.push(o); } }
+  for (const [c, p] of Object.entries(parent)) if (!seen.has(c)) { np[c] = p; nports[c] = ports[c]; }
+  return { parent: np, ports: nports, root, cores };
+}
 function computeSchematic(sws) {
   const vis = sws.filter(s => s.kind !== 'ap');
-  const { parent, root } = stpTree(vis);
-  // MC-LAG / VSX peers of a root sit next to it in the first column (their link is the ISL, not a branch)
-  for (const s of vis) { const p = parent[s.id]; if (p && mcPeer(s)?.id === p) { if (parent[p]) parent[s.id] = parent[p]; else delete parent[s.id]; } }
+  const { parent, root: root0, cores } = schemTree(vis);
+  const root = cores.length ? cores[0] : root0;
   const kids = {}; for (const [c, p] of Object.entries(parent)) (kids[p] ||= []).push(c);
   const byId = Object.fromEntries(vis.map(s => [s.id, s]));
-  let roots = vis.filter(s => !parent[s.id]).sort((a, b) => (a === root ? -1 : b === root ? 1 : (kids[b.id]?.length || 0) - (kids[a.id]?.length || 0) || a.hostname.localeCompare(b.hostname)));
+  let roots = vis.filter(s => !parent[s.id]).sort((a, b) => (a === root ? -1 : b === root ? 1 : (isCoreSw(b) ? 1 : 0) - (isCoreSw(a) ? 1 : 0) || (kids[b.id]?.length || 0) - (kids[a.id]?.length || 0) || a.hostname.localeCompare(b.hostname)));
   // keep MC-LAG pairs together
   const ord = []; for (const r of roots) { if (ord.includes(r)) continue; ord.push(r); const pe = mcPeer(r); if (pe && roots.includes(pe) && !ord.includes(pe)) ord.push(pe); } roots = ord;
   const colW = Math.max(...vis.map(schemW)) + 46, rowH = SCHEM_H + 10;
@@ -694,8 +708,7 @@ function drawSchematic() {
   const s = site(), id = curInst(), sel = ui.sel, th = TH();
   const sws = siteSw().filter(x => !schemHidden(x));
   const RC = regionColors();
-  const { parent, ports } = stpTree(sws);
-  for (const x of sws) { const p = parent[x.id]; if (p && mcPeer(x)?.id === p) { if (parent[p]) { parent[x.id] = parent[p]; const l = siteLinks().find(l => (l.a.sw === x.id && l.b.sw === parent[p]) || (l.b.sw === x.id && l.a.sw === parent[p])); ports[x.id] = l ? { link: l.id, mine: l.a.sw === x.id ? l.a.port : l.b.port, theirs: l.a.sw === x.id ? l.b.port : l.a.port } : { link: null }; } else { delete parent[x.id]; delete ports[x.id]; } } }
+  const { parent, ports } = schemTree(sws);
   const treeLinks = new Set(Object.values(ports).map(p => p.link));
   let L = '', E = '', N = '';
   const box = S => ({ l: S.x - schemW(S) / 2, r: S.x + schemW(S) / 2, t: S.y - SCHEM_H / 2, b: S.y + SCHEM_H / 2 });
@@ -725,13 +738,7 @@ function drawSchematic() {
     const cx1 = ax + (A.x <= B.x ? 60 : -60), cx2 = bx + (A.x <= B.x ? -60 : 60);
     const d = `M${ax} ${A.y}C${cx1} ${A.y} ${cx2} ${B.y} ${bx} ${B.y}`;
     const isSel = sel?.type === 'link' && sel.id === l.id;
-    if (mcPeer(A)?.id === B.id) {   // inter-switch link of a stack pair
-      const top = A.y < B.y ? A : B, bot = top === A ? B : A, x = Math.min(box(A).l, box(B).l) + 14;
-      const d2 = `M${x} ${box(top).b}V${box(bot).t}`;
-      L += `<g class="lkg ${isSel ? 'sel' : ''}" data-link="${l.id}"><path d="${d2}" stroke="transparent" stroke-width="10"/><path d="${d2}" stroke="#b79cf0" stroke-width="4" stroke-opacity=".9"/><path d="${d2}" stroke="${th.canvas}" stroke-width="1.4"/><title>Stack link (ISL) ${esc(A.hostname)} ↔ ${esc(B.hostname)}</title></g>`;
-      E += `<text x="${x + 8}" y="${(box(top).b + box(bot).t) / 2 + 3}" font-size="9" font-weight="700" fill="#b79cf0">ISL</text>`;
-      continue;
-    }
+    if (mcPeer(A)?.id === B.id) continue;   // the inter-switch link of a stack pair is not drawn - the pair frame shows it
     // second uplink into an MC-LAG pair (one LAG to both members): draw it like the first one
     const pairUp = !blk && ((parent[A.id] && mcPeer(swById(parent[A.id]))?.id === B.id) || (parent[B.id] && mcPeer(swById(parent[B.id]))?.id === A.id));
     // any other working cable between a switch and one further right (e.g. the uplink to the second core) is drawn like the tree lines
@@ -959,12 +966,17 @@ document.getElementById('btnRedo')?.addEventListener('click', () => redo());
 /* ---------- cleaner drawings: fewer crossing cables, no cable through a device ---------- */
 function tidyLayout(sws, mode, before) {
   const t0 = performance.now();
+  SZ = Object.fromEntries(sws.map(S => [S.id, [nodeW(S), nodeH(S)]]));
+  try { return tidyInner(sws, mode, before, t0); } finally { SZ = null; }
+}
+function tidyInner(sws, mode, before, t0) {
   if (mode !== 'schematic') { try { untangle(sws, mode); } catch (e) { console.error(e); } }
   keepPairsTogether(sws); keepGroupsTogether(sws, before || {}); resolveOverlaps(sws.filter(d => !schemHidden(d)));
-  if (mode !== 'schematic') { try { autoBend(sws); } catch (e) { console.error(e); } }
+  if (mode !== 'schematic') { try { clearPaths(sws, mode); autoBend(sws); } catch (e) { console.error(e); } }
   return performance.now() - t0;
 }
-const nodeBox = (S, m = 0) => ({ l: S.x - nodeW(S) / 2 - m, r: S.x + nodeW(S) / 2 + m, t: S.y - nodeH(S) / 2 - m, b: S.y + nodeH(S) / 2 + m });
+let SZ = null;   // sizes cached while tidying (nodeW/nodeH measure text)
+const nodeBox = (S, m = 0) => { const z = SZ?.[S.id] || [nodeW(S), nodeH(S)]; return { l: S.x - z[0] / 2 - m, r: S.x + z[0] / 2 + m, t: S.y - z[1] / 2 - m, b: S.y + z[1] / 2 + m }; };
 function segHitsBox(x1, y1, x2, y2, b) {   // Liang-Barsky
   let t0 = 0, t1 = 1; const dx = x2 - x1, dy = y2 - y1;
   for (const [p, q] of [[-dx, x1 - b.l], [dx, b.r - x1], [-dy, y1 - b.t], [dy, b.b - y1]]) {
@@ -996,13 +1008,13 @@ function untangle(sws, mode) {
   const edgeCost = i => {
     const [A, B] = E[i]; let c = 0;
     for (let j = 0; j < E.length; j++) { if (j === i) continue; const [C, D] = E[j]; if (C === A || C === B || D === A || D === B) continue; c += segCross(A, B, C, D); }
-    for (const S of sws) if (S !== A && S !== B && segHitsBox(A.x, A.y, B.x, B.y, nodeBox(S, 4))) c += 4;
+    for (const S of sws) if (S !== A && S !== B && segHitsBox(A.x, A.y, B.x, B.y, nodeBox(S, 4))) c += 8;
     return c;
   };
   const localCost = (a, b) => {
     const es = new Set([...(inc[a.id] || []), ...(inc[b.id] || [])]); let c = 0;
     for (const i of es) c += edgeCost(i);
-    for (let j = 0; j < E.length; j++) { if (es.has(j)) continue; const [C, D] = E[j]; for (const S of [a, b]) if (segHitsBox(C.x, C.y, D.x, D.y, nodeBox(S, 4))) c += 4; }
+    for (let j = 0; j < E.length; j++) { if (es.has(j)) continue; const [C, D] = E[j]; for (const S of [a, b]) if (segHitsBox(C.x, C.y, D.x, D.y, nodeBox(S, 4))) c += 8; }
     return c;
   };
   const { depth } = depthMap();
@@ -1024,7 +1036,53 @@ function untangle(sws, mode) {
     if (!better) break;
   }
 }
-/** a cable that still runs through another device gets a gentle bend around it */
+/** a device that sits on a cable between two other devices is moved out of the way (with its stack pair / group) */
+function clearPaths(sws, mode) {
+  const ids = new Set(sws.map(s => s.id)), byId = Object.fromEntries(sws.map(s => [s.id, s]));
+  const seen = new Set(), E = [];
+  for (const l of siteLinks()) { if (!ids.has(l.a.sw) || !ids.has(l.b.sw) || l.a.sw === l.b.sw) continue; const k = [l.a.sw, l.b.sw].sort().join('|'); if (seen.has(k)) continue; seen.add(k); E.push([byId[l.a.sw], byId[l.b.sw]]); }
+  if (!E.length) return;
+  const PAD = 6, GAP = 13;
+  const blockOf = S => { if (S.group) return sws.filter(x => x.group === S.group); const pe = S.data?.mclag ? mcPeer(S) : null; return pe && ids.has(pe.id) ? [S, pe] : [S]; };
+  const score = blk => {   // cables through devices weigh much more than crossings
+    const inB = new Set(blk.map(s => s.id)); let h = 0, c = 0;
+    for (const [A, B] of E) {
+      const mine = inB.has(A.id) || inB.has(B.id);
+      if (mine) {
+        for (const S of sws) if (S !== A && S !== B && segHitsBox(A.x, A.y, B.x, B.y, nodeBox(S, PAD))) h++;
+        for (const [C, D] of E) if (C !== A && C !== B && D !== A && D !== B) c += segCross(A, B, C, D);
+      } else for (const S of blk) if (segHitsBox(A.x, A.y, B.x, B.y, nodeBox(S, PAD))) h++;
+    }
+    return h * 20 + c;
+  };
+  const free = blk => { const inB = new Set(blk.map(s => s.id)); for (const S of blk) { const a = nodeBox(S, GAP); for (const O of sws) { if (inB.has(O.id)) continue; const b = nodeBox(O, GAP); if (a.l < b.r && b.l < a.r && a.t < b.b && b.t < a.b) return false; } } return true; };
+  const dirs = mode === 'tree' ? [[1, 0], [-1, 0], [0, .5], [0, -.5], [.7, .35], [-.7, .35], [.7, -.35], [-.7, -.35]] : mode === 'ltr' ? [[0, 1], [0, -1], [.5, 0], [-.5, 0], [.35, .7], [.35, -.7], [-.35, .7], [-.35, -.7]] : [[1, 0], [-1, 0], [0, 1], [0, -1], [.7, .7], [-.7, .7], [.7, -.7], [-.7, -.7]];
+  const steps = [30, 60, 95, 135, 180, 240, 310, 400, 500, 620, 780, 960];
+  const stuck = new Set(), t0 = performance.now(), budget = sws.length > 200 ? 2500 : 1500;
+  for (let it = 0; it < 400 && performance.now() - t0 < budget; it++) {
+    // the next device that a cable runs through
+    let hit = null;
+    for (const [A, B] of E) { if (stuck.has(A.id + '|' + B.id)) continue; for (const O of sws) if (O !== A && O !== B && segHitsBox(A.x, A.y, B.x, B.y, nodeBox(O, PAD))) { hit = [O, A, B]; break; } if (hit) break; }
+    if (!hit) break;
+    // try moving the device in the way, or else one end of the cable (the one with fewest cables first)
+    const deg = S => E.reduce((n, [A, B]) => n + (A === S || B === S ? 1 : 0), 0);
+    const cands = [hit[0], ...[hit[1], hit[2]].sort((a, b) => deg(a) - deg(b))];
+    let best = null;
+    for (const S of cands) {
+      const blk = blockOf(S), s0 = score(blk), home = blk.map(b => [b.x, b.y]);
+      for (const st of steps) for (const [ux, uy] of dirs) {
+        const dx = Math.round(ux * st), dy = Math.round(uy * st);
+        blk.forEach((b, i) => { b.x = home[i][0] + dx; b.y = home[i][1] + dy; });
+        if (free(blk)) { const gain = s0 - score(blk) - st / 400; if (gain > 0 && (!best || gain > best.gain)) best = { gain, blk, home, dx, dy }; }
+      }
+      blk.forEach((b, i) => { b.x = home[i][0]; b.y = home[i][1]; });
+      if (best && S === hit[0] && best.gain >= 20) break;   // moving the device in the way is preferred
+    }
+    if (best) best.blk.forEach((b, i) => { b.x = best.home[i][0] + best.dx; b.y = best.home[i][1] + best.dy; });
+    else stuck.add(hit[1].id + '|' + hit[2].id);
+  }
+}
+/** last resort: a cable that still runs through another device gets a gentle bend around it */
 function autoBend(sws) {
   const ids = new Set(sws.map(s => s.id)); const cnt = {};
   const links = siteLinks().filter(l => ids.has(l.a.sw) && ids.has(l.b.sw));

@@ -366,6 +366,7 @@ function drawTopo() {
   const ends = [];
   for (const l of links) {
     const A = swById(l.a.sw), B = swById(l.b.sw); if (!A || !B) continue;
+    if (A.data?.mclag && mcPeer(A)?.id === B.id) continue;   // stack-pair ISL: not drawn, the pair frame shows it
     const g = groups[[l.a.sw, l.b.sw].sort().join('|')]; const idx = g.indexOf(l), n = g.length;
     const mx = (A.x + B.x) / 2, my = (A.y + B.y) / 2, dx = B.x - A.x, dy = B.y - A.y, len = Math.hypot(dx, dy) || 1;
     const off = (idx - (n - 1) / 2) * 30 * (A.id < B.id ? 1 : -1);
@@ -567,7 +568,7 @@ function panelOrder() {
   // v3: Interfaces moved above Spanning-tree ports
   if (!setting('panelOrderV3', false) && o.indexOf('ports') >= 0 && o.indexOf('ifaces') > o.indexOf('ports')) { o = o.filter(k => k !== 'ifaces'); o.splice(o.indexOf('ports'), 0, 'ifaces'); P.settings ||= {}; P.settings.panelOrder = o; P.settings.panelOrderV3 = true; }
    return [...o.filter(k => PANEL_SECTIONS.includes(k)), ...PANEL_SECTIONS.filter(k => !o.includes(k))]; }
-function secOpen(key, def) { const c = setting('panelOpen', {}); return c[key] ?? def; }
+function secOpen(key, def) { const id = ui.sel?.id; return !(ui.pcl && ui.pcl.id === id && ui.pcl.keys.has(key)); }
 function secHtml(key, okey, title, badge, body, def) {
   const open = secOpen(okey, def);
   return `<div class="psec" data-psec="${key}" style="--sc:${SEC_COLOR[key]}">
@@ -596,7 +597,7 @@ function showCtx(x, y, items, title) {
 }
 function ctxAway(e) { if (!e.target.closest('#ctxMenu')) hideCtx(); }
 function hideCtx() { $('#ctxMenu')?.remove(); document.removeEventListener('mousedown', ctxAway, true); }
-const clip = (html, rows = 4) => `<div class="clip" style="--rows:${rows}" title="Click to expand / collapse">${html}</div>`;
+const clip = (html, rows = 4) => `<div class="clip open" style="--rows:${rows}" title="Click to shorten / expand">${html}</div>`;
 
 function panelSwitch(el, sw) {
   if (!sw) { ui.sel = null; return renderPanel(); }
@@ -685,10 +686,11 @@ function panelSwitch(el, sw) {
   bindPanelChrome(el);
 }
 function bindPanelChrome(el) {
+  colGrips(el);
   $$('[data-ptoggle]', el).forEach(h => h.onclick = e => {
     if (e.target.closest('input,label,a,button')) return;
-    const k = h.dataset.ptoggle; P.settings ||= {}; const c = (P.settings.panelOpen ||= {});
-    c[k] = !h.closest('.psec').querySelector('.psec-b'); save(); renderPanel();
+    const k = h.dataset.ptoggle, id = ui.sel?.id; if (!ui.pcl || ui.pcl.id !== id) ui.pcl = { id, keys: new Set() };
+    if (h.closest('.psec').querySelector('.psec-b')) ui.pcl.keys.add(k); else ui.pcl.keys.delete(k); renderPanel();
   });
   let dragKey = null;
   $$('.psec-h', el).forEach(h => {
@@ -760,8 +762,8 @@ function ifacePanelHtml(sw) {
   list.sort((a, b) => ({ crit: 0, warn: 1 }[a.sev] ?? 2) - ({ crit: 0, warn: 1 }[b.sev] ?? 2) || String(a.port).localeCompare(String(b.port), undefined, { numeric: true }));
   return `<div class="twrap"><table class="ptbl"><tr><th>Port</th><th>Link</th><th>Untagged</th><th>Tagged</th><th>802.1X</th><th>RX</th><th>TX</th><th>Errors in / out</th><th>CRC</th><th>Drops rx / tx</th><th>Optics Rx / Tx dBm</th></tr>
     ${list.map(o => { const c = ifRowCells(o); return `<tr style="${o.sev ? `background:${SEVBG[o.sev]}` : ''}">
-      <td class="mono">${esc(o.port)}${o.desc ? `<div class="muted" style="font-family:var(--sans);white-space:normal;min-width:110px">${esc(o.desc)}</div>` : ''}</td>
-      <td>${esc(c.link)}</td><td class="wrap">${vlanCell(c.u)}</td><td class="wrap" style="min-width:140px">${vlanCell(c.t)}</td>
+      <td class="mono">${esc(o.port)}${o.desc ? `<div class="muted" style="font-family:var(--sans);white-space:normal">${esc(o.desc)}</div>` : ''}</td>
+      <td>${esc(c.link)}</td><td class="wrap">${vlanCell(c.u)}</td><td class="wrap">${vlanCell(c.t)}</td>
       <td>${dot1xCell(o)}</td>
       <td>${o.rxBytes != null ? fmtMB(o.rxBytes) : ''}</td><td>${o.txBytes != null ? fmtMB(o.txBytes) : ''}</td><td style="${c.err ? 'color:#ff9b94;font-weight:700' : ''}">${c.err}</td><td>${crcCell(o)}</td><td style="${c.drops ? 'color:#f2c76b' : ''}">${c.drops}</td>
       <td style="${o.flags.some(f => /power|light/.test(f.t)) ? 'color:#ff9b94;font-weight:700' : ''}">${esc(c.opt)}</td></tr>
@@ -924,3 +926,37 @@ function drawMarquee(d) {
   r.setAttribute('x', Math.min(d.x0, d.x1)); r.setAttribute('y', Math.min(d.y0, d.y1));
   r.setAttribute('width', Math.abs(d.x1 - d.x0)); r.setAttribute('height', Math.abs(d.y1 - d.y0));
 }
+
+
+/* ---------- table columns: fit their content, and can be dragged wider or narrower ---------- */
+function colKey(t) { const h = [...t.querySelectorAll('tr:first-child > th, thead th')].map(th => th.textContent.trim()).join('|'); return h ? 'cw:' + h.slice(0, 160) : null; }
+function colApply(t) {
+  const k = colKey(t); if (!k) return;
+  const ths = [...t.querySelectorAll('tr:first-child > th, thead th')];
+  ths.forEach((th, i) => {
+    if (!th.querySelector('.colgrip') && i < ths.length - 1) { const g = document.createElement('span'); g.className = 'colgrip'; g.title = 'Drag to change the width · double-click to fit the content'; th.appendChild(g); }
+    th.classList.add('cw');
+  });
+  t.dataset.cwk = k;
+  let st = document.getElementById('cwStyle'); if (!st) { st = document.createElement('style'); st.id = 'cwStyle'; document.head.appendChild(st); }
+  const all = setting('colW', {}); st.textContent = Object.entries(all).map(([kk, ww]) => Object.entries(ww).map(([i, px]) => `[data-cwk="${CSS.escape(kk)}"] tr > :nth-child(${+i + 1}){width:${px}px;min-width:${px}px;max-width:${px}px;overflow:hidden;text-overflow:ellipsis}`).join('')).join('');
+}
+function colGrips(root) { (root || document).querySelectorAll('table.ptbl, table.t').forEach(colApply); }
+document.addEventListener('mousedown', e => {
+  const g = e.target.closest('.colgrip'); if (!g) return;
+  e.preventDefault(); e.stopPropagation();
+  const th = g.closest('th'), t = th.closest('table'), k = colKey(t), i = [...th.parentNode.children].indexOf(th);
+  const x0 = e.clientX, w0 = th.getBoundingClientRect().width; document.body.classList.add('colresize');
+  const mv = ev => { const w = Math.max(28, Math.round(w0 + ev.clientX - x0)); P.settings ||= {}; ((P.settings.colW ||= {})[k] ||= {})[i] = w; colApply(t); };
+  const up = () => { document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up); document.body.classList.remove('colresize'); save(); };
+  document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
+}, true);
+document.addEventListener('click', e => { if (e.target.closest('.colgrip')) { e.preventDefault(); e.stopPropagation(); } }, true);
+document.addEventListener('dblclick', e => {
+  const g = e.target.closest('.colgrip'); if (!g) return; e.stopPropagation();
+  const th = g.closest('th'), t = th.closest('table'), k = colKey(t), i = [...th.parentNode.children].indexOf(th);
+  const w = setting('colW', {})[k]; if (w) { delete w[i]; save(); colApply(t); }
+}, true);
+// tables appear in many places (and lazily): add the grips whenever new tables show up
+new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) if (n.nodeType === 1) { if (n.matches?.('table.ptbl, table.t')) colApply(n); else if (n.querySelector?.('table.ptbl, table.t')) colGrips(n); } })
+  .observe(document.body, { childList: true, subtree: true });
