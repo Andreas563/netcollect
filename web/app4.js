@@ -11,7 +11,8 @@ function appSettings() { P.settings ||= {}; const s = P.settings; s.username ??=
 
 /* ---------- saved logins (encrypted by the program with Windows DPAPI; the page only sees user names) ---------- */
 function loadCreds() { if (!APP) return Promise.resolve(); return api('/api/creds').then(c => { JOB.creds = c; }).catch(() => { }); }
-const credFor = ip => (JOB.creds || []).find(c => c.key === ip && ip);
+const credKey = k => String(k || '').trim().toLowerCase();
+const credFor = ip => ip ? (JOB.creds || []).find(c => c.key && credKey(c.key) === credKey(ip)) : undefined;
 const defaultCred = () => (JOB.creds || []).find(c => c.key === '');
 function loginLabel(sw) {
   const c = credFor(sw.ip), d = defaultCred();
@@ -37,7 +38,8 @@ function refreshAfterCreds(after) { if (after) after(); else if (ui.tab === 'top
 function openSsh(sw) {
   if (!sw?.ip) return toast('This device has no management IP – set one in the side panel first.', { err: true });
   if (APP) {
-    api('/api/ssh', { ip: sw.ip, client: appSettings().sshClient }).then(r => toast(`Opening SSH to ${esc(sw.hostname)} in ${esc(r.client)}…`)).catch(e => toast(esc(e.message), { err: true }));
+    const how = { own: 'its own login', 'own+default-password': 'its own username and the default password', 'own-user': 'its own username – type the password', default: 'the default login', none: 'no saved login – type it' };
+    api('/api/ssh', { ip: sw.ip, client: appSettings().sshClient }).then(r => toast(`Opening SSH to ${esc(sw.hostname)} in ${esc(r.client)}${r.user ? ` as <b>${esc(r.user)}</b>` : ''} – ${how[r.login] || 'saved login'}.`)).catch(e => toast(esc(e.message), { err: true }));
   } else {
     location.href = 'ssh://' + encodeURIComponent(sw.ip);
     toast(`Opening ssh://${esc(sw.ip)} – handled by SecureCRT or your default SSH app.`);
@@ -564,7 +566,7 @@ function paintPing() {
 /* ---------- Credentials page: all saved logins, which devices use them, edit / delete ---------- */
 function credUsers(c) {
   const devs = P.switches.filter(s => s.ip);
-  if (c.key) return devs.filter(s => s.ip === c.key);
+  if (c.key) return devs.filter(s => credKey(s.ip) === credKey(c.key));
   return devs.filter(s => !credFor(s.ip));        // default login: every device without its own login
 }
 function devChip(s) { const st = P.sites.find(x => x.id === s.siteId); return `<span class="chip" data-cgoto="${s.id}" title="${esc(st?.name || '')} · ${esc(s.ip)}">${esc(s.hostname)}${P.sites.length > 1 ? ` <span class="muted">${esc(st?.name || '')}</span>` : ''}</span>`; }

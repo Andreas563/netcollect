@@ -35,15 +35,15 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyTitle("NETCOLLECT")]
 [assembly: System.Reflection.AssemblyProduct("NETCOLLECT")]
 [assembly: System.Reflection.AssemblyDescription("Read-only network collector and topology viewer")]
-[assembly: System.Reflection.AssemblyVersion("3.12.1.0")]
-[assembly: System.Reflection.AssemblyFileVersion("3.12.1.0")]
+[assembly: System.Reflection.AssemblyVersion("3.12.2.0")]
+[assembly: System.Reflection.AssemblyFileVersion("3.12.2.0")]
 
 namespace NetCollect
 {
     // ------------------------------------------------------------------ application / tray
     static class App
     {
-        public const string Version = "3.12.1";
+        public const string Version = "3.12.2";
         public static string ProgramDir, DataDir, Token, SshPath, SshVersion = "";
         public static int Port;
         public static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
@@ -1333,12 +1333,23 @@ namespace NetCollect
             Directory.CreateDirectory(LocalDir);
             File.WriteAllText(FilePath, App.Json.Serialize(d), new UTF8Encoding(false));
         }
+        static string K(string key) { return (key ?? "").Trim().ToLowerInvariant(); }
+        static string Find(Dictionary<string, object> d, string key)
+        {
+            string k = K(key);
+            if (d.ContainsKey(k)) return k;
+            foreach (var x in d.Keys) if (K(x) == k) return x;
+            return null;
+        }
         /// <summary>key "" = default login for all switches, otherwise an IP address.</summary>
         public static void Set(string key, string user, string pw, string en, bool keepSecrets)
         {
             lock (lk)
             {
                 var d = Load();
+                string fk = Find(d, key);
+                if (fk != null && fk != K(key)) { d[K(key)] = d[fk]; d.Remove(fk); }
+                key = K(key);
                 object old; d.TryGetValue(key, out old);
                 var o = old as Dictionary<string, object> ?? new Dictionary<string, object>();
                 o["user"] = user;
@@ -1350,15 +1361,15 @@ namespace NetCollect
             }
             Log.Info("login saved for " + (key == "" ? "default" : key) + " (user " + user + ")");
         }
-        public static bool Has(string key) { lock (lk) return Load().ContainsKey(key); }
-        public static void Remove(string key) { lock (lk) { var d = Load(); if (d.Remove(key)) Save(d); } Log.Info("login removed for " + (key == "" ? "default" : key)); }
+        public static bool Has(string key) { lock (lk) return Find(Load(), key) != null; }
+        public static void Remove(string key) { lock (lk) { var d = Load(); string fk = Find(d, key); if (fk != null && d.Remove(fk)) Save(d); } Log.Info("login removed for " + (key == "" ? "default" : key)); }
         public static bool Get(string key, out string user, out string pw, out string en)
         {
             user = pw = en = "";
             lock (lk)
             {
-                object o; var d = Load();
-                var x = d.TryGetValue(key, out o) ? o as Dictionary<string, object> : null;
+                object o; var d = Load(); string fk = Find(d, key);
+                var x = fk != null && d.TryGetValue(fk, out o) ? o as Dictionary<string, object> : null;
                 if (x == null) return false;
                 user = U.S(x, "user"); pw = Unprotect(U.S(x, "pw")); en = Unprotect(U.S(x, "en"));
                 return user != "" || pw != "";
@@ -1391,18 +1402,50 @@ namespace NetCollect
             return null;
         }
 
-        public static string Open(string ip, string client)
+        /// <summary>Windows command-line quoting (backslashes before a quote are doubled, the quote escaped).</summary>
+        public static string Q(string a)
+        {
+            if (a == null) a = "";
+            var sb = new StringBuilder("\"");
+            int bs = 0;
+            foreach (char c in a)
+            {
+                if (c == '\\') { bs++; continue; }
+                if (c == '"') { sb.Append('\\', bs * 2 + 1); sb.Append('"'); bs = 0; continue; }
+                if (bs > 0) { sb.Append('\\', bs); bs = 0; }
+                sb.Append(c);
+            }
+            sb.Append('\\', bs * 2); sb.Append('"');
+            return sb.ToString();
+        }
+
+        /// <summary>Same order as collecting: the device's own login, otherwise the default login.</summary>
+        public static void LoginFor(string ip, out string user, out string pw, out string which)
+        {
+            string en, hu, hp, he;
+            user = pw = ""; which = "none";
+            if (Creds.Get(ip, out hu, out hp, out he)) { user = hu; pw = hp; which = "own"; }
+            if (pw == "" && Creds.Get("", out hu, out hp, out he))
+            {
+                if (which == "own" && user != "" && hu != user) { which = "own-user"; pw = ""; }   // own username without a saved password: ask for it
+                else { if (user == "") user = hu; pw = hp; which = which == "own" ? "own+default-password" : "default"; }
+            }
+            en = null;
+        }
+
+        public static string Open(string ip, string client, out string who)
         {
             if (!Regex.IsMatch(ip ?? "", @"^[A-Za-z0-9][A-Za-z0-9.\-]*$")) throw new Exception("invalid address");
-            string user, pw, en;
-            if (!Creds.Get(ip, out user, out pw, out en)) Creds.Get("", out user, out pw, out en);
+            string user, pw, which;
+            LoginFor(ip, out user, out pw, out which);
+            who = which + "|" + user;
             string crt = FindSecureCrt();
             if (client == "securecrt" && crt == null) throw new Exception("SecureCRT was not found");
             if (crt != null && (client == "securecrt" || client == "auto" || client == ""))
             {
                 var a = new StringBuilder("/T /SSH2 /ACCEPTHOSTKEYS ");
-                if (user != "") a.Append("/L \"" + user.Replace("\"", "") + "\" ");
-                if (pw != "") a.Append("/PASSWORD \"" + pw.Replace("\"", "\\\"") + "\" ");
+                if (user != "") a.Append("/L " + Q(user) + " ");
+                if (pw != "") a.Append("/PASSWORD " + Q(pw) + " /AUTH password,keyboard-interactive ");
                 a.Append(ip);
                 Process.Start(new ProcessStartInfo(crt, a.ToString()) { UseShellExecute = false });
                 Log.Info("SSH session opened in SecureCRT to " + ip + " as " + (user == "" ? "(ask)" : user));
@@ -1412,7 +1455,7 @@ namespace NetCollect
             var args = new List<string> { "-F", "none", "-o", "StrictHostKeyChecking=accept-new", "-o", Collector.KnownHostsArg(Collector.KnownHostsPath()),
                 "-o", "NumberOfPasswordPrompts=" + (pw != "" ? "1" : "3") };
             args.AddRange(Collector.LegacyArgs());
-            if (user != "") { args.Add("-l"); args.Add("\"" + user.Replace("\"", "") + "\""); }
+            if (user != "") { args.Add("-l"); args.Add(Q(user)); }
             args.Add(ip);
             var psi = new ProcessStartInfo(App.SshPath, string.Join(" ", args)) { UseShellExecute = false, CreateNoWindow = false };
             string askpass = Path.Combine(App.ProgramDir, "NETCOLLECT-Askpass.exe");
@@ -2094,7 +2137,11 @@ namespace NetCollect
                         HttpServer.SendJson(s, Creds.List());
                         return;
                     case "/api/ssh":
-                        HttpServer.SendJson(s, U.D("client", Terminal.Open(U.S(b, "ip").Trim(), U.S(b, "client"))));
+                        {
+                            string who; string cl = Terminal.Open(U.S(b, "ip").Trim(), U.S(b, "client"), out who);
+                            int bar = who.IndexOf('|');
+                            HttpServer.SendJson(s, U.D("client", cl, "login", who.Substring(0, bar), "user", who.Substring(bar + 1)));
+                        }
                         return;
                     case "/api/schedule":
                         if (method == "POST") Scheduler.Save(b);
