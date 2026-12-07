@@ -104,8 +104,9 @@ function renderStp(pg) {
   ];
   const trailStart = R.sw?.data ? R.sw : top;
   const trail = trailStart ? traceTc(trailStart, id) : [];
-  pg.innerHTML = `<h2>Spanning-Tree · ${esc(site().name)} · ${esc(id)}</h2>
-    <p class="lead">Topology changes (TCs) flush MAC address tables across the tree. The counters below are since boot; “TCs come from” is the port that received the most topology-change notifications (or the last TC on Cisco) – follow it hop by hop to the source.</p>
+  pg.innerHTML = `<div id="stpView"></div>
+    <h2 style="margin-top:22px">All switches · ${esc(id)}</h2>
+    <p class="lead">Topology changes (TCs) flush MAC address tables across the tree. The counters are since boot; “TCs come from” is the port that received the most topology-change notifications (or the last TC on Cisco) – follow it hop by hop to the source.</p>
     <div class="kpis">
       <div class="kpi"><div class="l">Root bridge</div><div class="v" style="font-size:16px">${R.sw ? swLink(R.sw) : R.mac ? '<span class="mono" style="font-size:13px">' + esc(R.mac) + '</span>' : '–'}</div><div class="s">priority ${R.prio ?? '?'}${R.guess ? ' · derived' : ''}${R.macs.length > 1 ? ` · <span style="color:var(--red)">${R.macs.length} roots seen!</span>` : ''}</div></div>
       <div class="kpi"><div class="l">Protocol / region</div><div class="v" style="font-size:16px">${esc(protos.join(', ') || '–')}</div><div class="s">${esc(regions.join(' | ') || 'no MST region')}</div></div>
@@ -118,6 +119,7 @@ function renderStp(pg) {
       ${(() => { const l = trail[trail.length - 1]; return l.end === 'edge' ? `<span class="badge crit">source: ${esc(l.port)}${l.sw && stpPort(l.sw, l.port, id)?.desc ? ' – ' + esc(stpPort(l.sw, l.port, id).desc) : ''}</span>` : l.end === 'not-collected' ? '<span class="badge warn">collect this switch next</span>' : ''; })()}</div></div>` : ''}
     ${tableHtml('stp', cols, sws)}`;
   bindSort(pg, () => renderStp(pg)); bindGoto(pg);
+  try { renderStpView($('#stpView', pg)); } catch (e) { console.error(e); $('#stpView', pg).innerHTML = `<p class="muted">The tree view could not be drawn: ${esc(e.message)}</p>`; }
 }
 
 /* ---------- LLDP ---------- */
@@ -130,7 +132,6 @@ function renderLldp(pg) {
   const f = (ui.lfilter || '').toLowerCase();
   const show = rows.filter(r => (!ui.lonlySw || r.sw || r.t) && (!f || [r.s.hostname, r.n.local, r.n.sysName, r.n.chassis, r.n.portId, r.n.mgmt].join(' ').toLowerCase().includes(f)));
   const cols = [
-    { k: 'h', h: 'Switch', v: r => r.s.hostname, html: r => swLink(r.s) },
     { k: 'l', h: 'Local port', v: r => r.n.local, html: r => `<span class="mono">${esc(r.n.local)}</span>` },
     { k: 'n', h: 'Neighbour', v: r => r.n.sysName || r.n.chassis, html: r => r.t ? swLink(r.t) + (r.t.stub ? ' <span class="badge">LLDP only</span>' : '') : esc(r.n.sysName || r.n.chassis || '') },
     { k: 'p', h: 'Neighbour port', v: r => r.n.portId, html: r => `<span class="mono">${esc(r.n.portId || '')}</span>${r.n.portDesc && r.n.portDesc !== r.n.portId ? ' <span class="muted">' + esc(r.n.portDesc) + '</span>' : ''}` },
@@ -140,21 +141,49 @@ function renderLldp(pg) {
     { k: 'd', h: 'Port description', v: r => r.s.data.ports?.[r.n.key]?.desc || '' },
     { k: 'a', h: '', v: () => '', html: r => !r.t && r.sw ? `<button class="btn sm" data-addn="${esc(JSON.stringify({ h: r.n.sysName || r.n.chassis, ip: r.n.mgmt || '' }))}">Add</button>` : (r.t?.stub && r.n.mgmt && !r.t.ip ? `<button class="btn sm" data-setip="${r.t.id}" data-ip="${esc(r.n.mgmt)}">Use IP</button>` : '') },
   ];
+  // one closed block per switch, like the Interfaces page - open a switch to see its LLDP ports
+  const groups = []; const by = {};
+  for (const r of show) (by[r.s.id] ||= []).push(r);
+  for (const s of siteSw()) if (by[s.id] || (!f && !ui.lonlySw && s.data?.lldp)) groups.push({ s, rows: by[s.id] || [] });
+  groups.sort((a, b) => a.s.hostname.localeCompare(b.s.hostname, undefined, { numeric: true }));
+  ui.lOpen ||= {};
   const unknownSw = rows.filter(r => r.sw && !r.t);
-  pg.innerHTML = `<h2>LLDP neighbours · ${esc(site().name)}</h2><p class="lead">Every neighbour seen in the collected LLDP/CDP output. Switch neighbours that are not in the inventory can be added in one click – then export a new SecureCRT script to collect them (LLDP-based discovery).</p>
-    <div class="row" style="margin-bottom:10px"><input type="text" id="lFilter" placeholder="Filter…" value="${esc(ui.lfilter || '')}" style="width:220px">
+  const nSw = rows.filter(r => r.sw || r.t).length;
+  pg.innerHTML = `<h2>LLDP neighbours · ${esc(site().name)}</h2><p class="lead">Every neighbour seen in the collected LLDP/CDP output, per switch – open a switch to see its LLDP ports. Switch neighbours that are not in the inventory can be added in one click.</p>
+    <div class="kpis"><div class="kpi"><div class="l">Switches with LLDP</div><div class="v">${siteSw().filter(s => s.data?.lldp?.length).length}</div></div><div class="kpi"><div class="l">Neighbours</div><div class="v">${rows.length}</div></div>
+      <div class="kpi"><div class="l">Switch neighbours</div><div class="v">${nSw}</div></div><div class="kpi"><div class="l">Not in inventory</div><div class="v" style="color:${unknownSw.length ? 'var(--amber)' : 'inherit'}">${unknownSw.length}</div></div></div>
+    <div class="row" style="margin-bottom:10px"><input type="search" id="lFilter" placeholder="Filter switch, port, neighbour, IP…" value="${esc(ui.lfilter || '')}" style="width:300px">
       <label class="chk"><input type="checkbox" id="lOnly" ${ui.lonlySw ? 'checked' : ''}>Switches only</label>
       ${unknownSw.length ? `<button class="btn" id="addAllN">Add ${unknownSw.length} unknown switch neighbour(s)</button>` : ''}
-      <span class="muted" style="margin-left:auto">${show.length} of ${rows.length}</span></div>
-    ${tableHtml('lldp', cols, show)}`;
-  bindSort(pg, () => renderLldp(pg)); bindGoto(pg);
+      <button class="btn sm" id="lOpenAll" style="margin-left:auto">Open all</button><button class="btn sm" id="lCloseAll">Close all</button>
+      <span class="muted">${show.length} of ${rows.length} neighbours · ${groups.length} switch(es)</span></div>
+    <div id="lGroups">${groups.map(g => {
+      const sws = g.rows.filter(r => r.sw || r.t).length, unk = g.rows.filter(r => r.sw && !r.t).length;
+      return `<details class="igrp" data-lg="${g.s.id}" ${ui.lOpen[g.s.id] ? 'open' : ''}><summary>
+        <svg width="22" height="18" viewBox="0 0 28 28">${nodeIcon(g.s.kind || 'switch', VCOLOR[g.s.vendor || ''])}</svg>
+        <a href="#" data-goto="${g.s.id}" title="Show in the drawing">${esc(g.s.hostname)}</a><span class="muted" style="font-weight:400;font-size:12px">${esc(g.s.ip || '')}${modelName(g.s) ? ' · ' + esc(modelName(g.s)) : ''} · ${g.rows.length} neighbour${g.rows.length === 1 ? '' : 's'}</span>
+        <span class="cnt">${sws ? `<span class="badge info">${sws} switch${sws > 1 ? 'es' : ''}</span>` : ''}${unk ? `<span class="badge warn">${unk} not in inventory</span>` : ''}</span></summary>
+        <div class="ibody" data-lbody="${g.s.id}"></div></details>`; }).join('') || '<p class="muted">No LLDP neighbours match.</p>'}</div>`;
+  const fill = (g, body) => {
+    const list = sortRows('lldp', g.rows, cols);
+    body.innerHTML = list.length ? tableHtml('lldp', cols, list) : '<p class="muted" style="margin:6px 0">No neighbours with the current filter.</p>';
+    bindSort(body, () => renderLldp(pg)); bindGoto(body);
+    $$('[data-addn]', body).forEach(b => b.onclick = () => { const x = JSON.parse(b.dataset.addn); importHostsCsv(`hostname,ip\n"${x.h}","${x.ip}"`); relink(); save(); renderLldp(pg); renderSites(); });
+    $$('[data-setip]', body).forEach(b => b.onclick = () => { swById(b.dataset.setip).ip = b.dataset.ip; save(); renderLldp(pg); });
+  };
+  for (const g of groups) {
+    const d = $(`details[data-lg="${g.s.id}"]`, pg), body = $('.ibody', d);
+    if (d.open) fill(g, body);
+    d.ontoggle = () => { ui.lOpen[g.s.id] = d.open; if (d.open && !body.innerHTML) fill(g, body); else if (!d.open) body.innerHTML = ''; };
+  }
+  bindGoto(pg);
   $('#lFilter').oninput = e => { ui.lfilter = e.target.value; renderLldp(pg); const el = $('#lFilter'); el.focus(); el.setSelectionRange(el.value.length, el.value.length); };
   $('#lOnly').onchange = e => { ui.lonlySw = e.target.checked; renderLldp(pg); };
-  $$('[data-addn]', pg).forEach(b => b.onclick = () => { const x = JSON.parse(b.dataset.addn); importHostsCsv(`hostname,ip\n"${x.h}","${x.ip}"`); relink(); save(); renderLldp(pg); renderSites(); });
-  $$('[data-setip]', pg).forEach(b => b.onclick = () => { swById(b.dataset.setip).ip = b.dataset.ip; save(); renderLldp(pg); });
+  $('#lOpenAll').onclick = () => { for (const g of groups) ui.lOpen[g.s.id] = true; renderLldp(pg); };
+  $('#lCloseAll').onclick = () => { ui.lOpen = {}; renderLldp(pg); };
   if ($('#addAllN')) $('#addAllN').onclick = () => {
     for (const r of unknownSw) { const n = r.n; if (!findSwitchFor(site().id, n, r.s.id)) createStub(site().id, n, r.s); }
-    relink(); save(); renderLldp(pg); renderSites(); toast('Added as “LLDP only” switches. Fill in missing IPs on the Switches tab.');
+    relink(); save(); renderLldp(pg); renderSites(); toast('Added as “LLDP only” switches. Fill in missing IPs on the Devices tab.');
   };
 }
 
@@ -180,7 +209,7 @@ function renderInsights(pg) {
   const worst = items => Math.min(...items.map(x => RANK[x.sev]));
   const gl = [...groups.values()].sort((a, b) => worst(a.items) - worst(b.items) || a.sw.hostname.localeCompare(b.sw.hostname));
   const counts = items => ['crit', 'warn', 'info', 'ok'].map(k => { const n = items.filter(x => x.sev === k).length; return n ? `<span class="badge ${k}">${n} ${{ crit: 'critical', warn: 'warning', info: 'info', ok: 'ok' }[k]}</span>` : ''; }).join('');
-  const grp = (key, head, items, sw) => { const open = ui.insOpen[key] ?? worst(items) <= 1;
+  const grp = (key, head, items, sw) => { const open = ui.insOpen[key] ?? false;
     return `<details class="igrp" data-ig="${esc(key)}" ${open ? 'open' : ''}><summary>${head}<span class="cnt">${counts(items)}</span></summary><div class="ibody">${items.map(x => item(x, sw)).join('')}</div></details>`; };
   pg.innerHTML = `<h2>Insights · ${esc(site().name)} · ${esc(id)}</h2>
     <p class="lead">Automatic checks per device: spanning tree, interfaces, time/NTP and reachability. Findings that involve several devices are under <b>Site-wide</b>. Configuration snippets are suggestions – review them before applying.</p>

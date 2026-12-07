@@ -172,7 +172,7 @@ function renderCollect(pg) {
         <td><button class="btn sm ${credFor(x.ip) ? 'on' : ''}" data-clogin="${x.id}" title="Own login for this switch">${credFor(x.ip) ? 'own: ' + esc(credFor(x.ip).user) : 'default'}</button></td>
         <td>${esc((x.data?.collected || '').replace('T', ' ').slice(0, 16))}</td><td data-cst="${esc(x.ip)}"></td></tr>`).join('') || `<tr><td colspan="7" class="muted" style="padding:16px">No switches with an IP yet – scan a subnet above, add them on the Switches tab, or use the LLDP tab to add neighbours.</td></tr>`}
       </tbody></table></div>
-      <details style="margin-top:12px" ${ui.logClosed ? '' : 'open'} id="cLogBox"><summary style="cursor:pointer;font-weight:600">Job log <span class="muted" style="font-weight:400">– every switch and command, kept for this site</span> <button class="btn sm ghost" id="cLogClear" style="margin-left:8px">Clear log</button></summary><div id="cLog" class="joblog"></div></details>
+      <details style="margin-top:12px" ${ui.logClosed ?? true ? '' : 'open'} id="cLogBox"><summary style="cursor:pointer;font-weight:600">Job log <span class="muted" style="font-weight:400">– every switch and command, kept for this site</span> <button class="btn sm ghost" id="cLogClear" style="margin-left:8px">Clear log</button></summary><div id="cLog" class="joblog"></div></details>
     </div>
     ${scheduleCardHtml()}
     <div class="grid2" style="margin-top:16px">

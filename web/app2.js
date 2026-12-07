@@ -579,9 +579,7 @@ function deviceActions(sw) {
   const acts = [];
   if (sw.ip) acts.push({ key: 'ssh', label: 'SSH', cls: 'primary', title: 'Open an SSH session (also: double-click)', fn: () => openSsh(sw) });
   if (APP && sw.ip && (!sw.kind || sw.kind === 'switch')) acts.push({ key: 'collect', label: 'Collect now', title: 'Read this switch again (read-only)', fn: () => { const keep = P.activeSiteId; P.activeSiteId = sw.siteId; startCollect([sw]); P.activeSiteId = keep; } });
-  if (APP && sw.ip) acts.push({ key: 'login', label: 'Login…', title: 'Own login for this device', fn: () => loginDialog(sw) });
   acts.push({ key: 'cable', label: 'Cable from here', fn: () => { ui.linkMode = true; ui.linkFrom = sw.id; if (ui.tab !== 'topology') ui.tab = 'topology'; render(); } });
-  if (sw.ip) acts.push({ key: 'crt', label: 'SecureCRT script', fn: () => exportSingle(sw.id) });
   acts.push({ key: 'remove', label: 'Remove', cls: 'danger', fn: () => deleteSwitch(sw.id) });
   return acts;
 }
@@ -597,7 +595,7 @@ function showCtx(x, y, items, title) {
 }
 function ctxAway(e) { if (!e.target.closest('#ctxMenu')) hideCtx(); }
 function hideCtx() { $('#ctxMenu')?.remove(); document.removeEventListener('mousedown', ctxAway, true); }
-const clip = (html, rows = 4) => `<div class="clip open" style="--rows:${rows}" title="Click to shorten / expand">${html}</div>`;
+const clip = (html, rows = 4) => `<div class="clip" style="--rows:${rows}" title="Click to expand / collapse">${html}</div>`;
 
 function panelSwitch(el, sw) {
   if (!sw) { ui.sel = null; return renderPanel(); }
@@ -786,7 +784,7 @@ function renderIfaces(pg) {
   }
   groups.sort((a, b) => b.crit - a.crit || b.bad - a.bad || a.s.hostname.localeCompare(b.s.hostname));
   ui.ifOpen ||= {}; ui.ifMore ||= {};
-  const autoOpen = !!f || ui.ifOnlyBad;   // searching / "only problems": open the switches that match
+  const autoOpen = false;   // every switch starts closed - click to open
   const shown = groups.reduce((a, g) => a + g.show.length, 0);
   pg.innerHTML = `<h2>Interfaces · ${esc(site().name)}</h2>
     <p class="lead">Status, VLANs, 802.1X, traffic and error counters per switch – open a switch to see its interfaces. Counters are since boot or last clear. Red flag = an engineer should look at it now (10 000+ CRC or other errors, half duplex, late collisions, very low optical power, >1 % drops); Check = 1 000+ errors or other numbers worth watching. Fewer than 1 000 errors since boot are not flagged.</p>
