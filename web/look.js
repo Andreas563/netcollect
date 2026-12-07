@@ -647,7 +647,8 @@ function stpTree(sws) {
   const { start } = depthMap(site().id, id);
   for (const S of sws) {
     const I = inst(S, id) || inst(S); const rp = I?.rootPort; if (!rp || !I || isRootSw(S, id)) continue;
-    const l = siteLinks().find(l => (l.a.sw === S.id && samePort(l.a.port, rp)) || (l.b.sw === S.id && samePort(l.b.port, rp)));
+    const isRp = p => samePort(p, rp) || (lagOf(S, p) && samePort(lagOf(S, p), rp));   // root port may be a trunk / LAG (Trk10, lag20) of the cabled port
+    const l = siteLinks().find(l => (l.a.sw === S.id && isRp(l.a.port)) || (l.b.sw === S.id && isRp(l.b.port)));
     if (!l) continue;
     const me = l.a.sw === S.id ? l.a : l.b, other = l.a.sw === S.id ? l.b : l.a;
     if (sws.some(x => x.id === other.sw)) { parent[S.id] = other.sw; ports[S.id] = { link: l.id, mine: me.port, theirs: other.port }; }
@@ -670,13 +671,39 @@ function schemTree(sws) {
   const { parent, ports, root } = stpTree(sws);
   for (const x of sws) { const p = parent[x.id]; if (p && mcPeer(x)?.id === p) { if (parent[p]) { parent[x.id] = parent[p]; const l = siteLinks().find(l => (l.a.sw === x.id && l.b.sw === parent[p]) || (l.b.sw === x.id && l.a.sw === parent[p])); ports[x.id] = l ? { link: l.id, mine: l.a.sw === x.id ? l.a.port : l.b.port, theirs: l.a.sw === x.id ? l.b.port : l.a.port } : { link: null }; } else { delete parent[x.id]; delete ports[x.id]; } } }
   const cores = sws.filter(s => s.kind !== 'ap' && isCoreSw(s)).sort((a, b) => (a === root ? -1 : b === root ? 1 : a.hostname.localeCompare(b.hostname)));
-  if (!cores.length || cores.every(c => !parent[c.id])) return { parent, ports, root, cores };
+  if (!cores.length) return { parent, ports, root, cores };
   // turn the tree around so it grows from the cores
   const adj = {};
   for (const [c, p] of Object.entries(parent)) { const pi = ports[c] || {}; (adj[c] ||= {})[p] = pi; (adj[p] ||= {})[c] = { link: pi.link, mine: pi.theirs, theirs: pi.mine }; }
   const np = {}, nports = {}, seen = new Set(cores.map(c => c.id)), q = cores.map(c => c.id);
   while (q.length) { const c = q.shift(); for (const o of Object.keys(adj[c] || {})) { if (seen.has(o)) continue; seen.add(o); np[o] = c; nports[o] = adj[o][c]; q.push(o); } }
   for (const [c, p] of Object.entries(parent)) if (!seen.has(c)) { np[c] = p; nports[c] = ports[c]; }
+  // only cores are in the first column: a switch the tree could not place (e.g. its uplink goes to a core that is not
+  // collected) hangs off the core or placed switch it is cabled to - a working cable first, a core first
+  const ids = new Set(sws.map(s => s.id)), placed = new Set(cores.map(c => c.id));
+  let grow = true; while (grow) { grow = false; for (const c of Object.keys(np)) if (placed.has(np[c]) && !placed.has(c)) { placed.add(c); grow = true; } }
+  const blocked = (S, port) => { const p = stpPort(S, port); return p && (['Alternate', 'Backup'].includes(p.role) || p.state === 'Blocking'); };
+  const attach = (S, b) => {   // S hangs off b.o.sw; if S was inside an unplaced branch, that branch is turned around to hang off S
+    let prev = S.id, cur = np[S.id], curP = nports[S.id];
+    np[S.id] = b.o.sw; nports[S.id] = { link: b.l.id, mine: b.me.port, theirs: b.o.port };
+    while (cur) { const nx = np[cur], nxP = nports[cur]; np[cur] = prev; nports[cur] = { link: curP?.link, mine: curP?.theirs, theirs: curP?.mine }; prev = cur; cur = nx; curP = nxP; }
+  };
+  for (let pass = 0; pass < 100; pass++) {
+    let added = false;
+    for (const rootsOnly of [true, false]) { if (added) break; for (const S of sws) {
+      if (placed.has(S.id) || S.kind === 'ap' || (rootsOnly && np[S.id])) continue;
+      const cand = siteLinks().filter(l => (l.a.sw === S.id && placed.has(l.b.sw)) || (l.b.sw === S.id && placed.has(l.a.sw))).map(l => {
+        const me = l.a.sw === S.id ? l.a : l.b, o = l.a.sw === S.id ? l.b : l.a;
+        return { l, me, o, score: (blocked(S, me.port) ? 10 : 0) + (cores.some(c => c.id === o.sw) ? 0 : 1) };
+      }).filter(x => ids.has(x.o.sw)).sort((a, b) => a.score - b.score);
+      if (!cand.length) continue;
+      attach(S, cand[0]); placed.add(S.id); added = true;
+      // its own subtree comes along
+      let g2 = true; while (g2) { g2 = false; for (const c of Object.keys(np)) if (placed.has(np[c]) && !placed.has(c)) { placed.add(c); g2 = true; } }
+      break;
+    } }
+    if (!added) break;
+  }
   return { parent: np, ports: nports, root, cores };
 }
 function computeSchematic(sws) {

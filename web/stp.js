@@ -53,8 +53,8 @@ function stpModel() {
     const ys = ch.map(c => pos[c].y); pos[i] = { x: PADX + d * COLW, y: (Math.min(...ys) + Math.max(...ys)) / 2, d };
   };
   const top = roots.filter(r => (kids[r.id] || []).length), lone = roots.filter(r => !(kids[r.id] || []).length);
-  top.forEach((r, i) => { place(r.id, 0); if (i < top.length - 1) row += 0.45; });
-  if (lone.length) { row += top.length ? 0.6 : 0; lone.forEach(r => place(r.id, 0)); }
+  top.forEach((r, i) => { place(r.id, cores.length && !coreIds.has(r.id) ? 1 : 0); if (i < top.length - 1) row += 0.45; });
+  if (lone.length) { row += top.length ? 0.6 : 0; lone.forEach(r => place(r.id, cores.length && !coreIds.has(r.id) ? 1 : 0)); }   // unconnected switches: never in the core column
   // cores without their own branch (e.g. the second core of a pair) next to the first core
   for (const c of cores) if (!(kids[c.id] || []).length && pos[c.id]) { const o = cores.find(x => x !== c && (kids[x.id] || []).length); if (o) pos[c.id].y = pos[o.id].y + STPV.NH + 14; }
   const maxD = Math.max(0, ...Object.values(pos).map(p => p.d));
@@ -74,7 +74,7 @@ function stpModel() {
   const identKeys = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a]);
   const uf = {}; const f = x => uf[x] === x ? x : (uf[x] = f(uf[x])); for (const S of sws) uf[S.id] = S.id;
   for (const k of links) if (ident[k.A.id].key === ident[k.B.id].key && ident[k.A.id].key !== 'unknown' && k.A.data && k.B.data) uf[f(k.A.id)] = f(k.B.id);
-  const regMembers = {}; for (const S of sws) if (S.data && !S.stub) (regMembers[f(S.id)] ||= []).push(S);
+  const regMembers = {}; for (const S of sws) if (S.data && !S.stub && inst(S, id)) (regMembers[f(S.id)] ||= []).push(S);   // switches without STP data are no region
   const regions = Object.values(regMembers).sort((a, b) => b.length - a.length);
   const regionOf = {}; regions.forEach((m, i) => m.forEach(S => { regionOf[S.id] = i; }));
   const regTop = m => m.slice().sort((a, b) => (pos[a.id]?.d ?? 99) - (pos[b.id]?.d ?? 99))[0];

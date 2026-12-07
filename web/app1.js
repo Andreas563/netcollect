@@ -127,7 +127,10 @@ function inst(sw, id = curInst()) {
   const I = sw?.data?.stp?.instances; if (!I) return null;
   return I[id] || null;
 }
-function stpPort(sw, port, id) { const I = inst(sw, id); return I ? I.ports[normPort(port)] || null : null; }
+/** the LAG / trunk a physical port belongs to (Trk10, lag20 …), or '' */
+function lagOf(sw, port) { return sw?.data?.ports?.[normPort(port)]?.lag || sw?.data?.ifs?.[normPort(port)]?.lag || ''; }
+/** STP runs on the trunk, not on its member ports: a cable on port 49 of Trk10 has the STP state of Trk10 */
+function stpPort(sw, port, id) { const I = inst(sw, id); if (!I) return null; const k = normPort(port); if (I.ports[k]) return I.ports[k]; const lg = lagOf(sw, port); return lg ? I.ports[normPort(lg)] || null : null; }
 function lldpOn(sw, port) { return (sw.data?.lldp || []).find(n => n.key === normPort(port)) || null; }
 function swMacs(sw) {
   const m = new Set();
