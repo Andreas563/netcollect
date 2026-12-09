@@ -35,15 +35,15 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyTitle("NETCOLLECT")]
 [assembly: System.Reflection.AssemblyProduct("NETCOLLECT")]
 [assembly: System.Reflection.AssemblyDescription("Read-only network collector and topology viewer")]
-[assembly: System.Reflection.AssemblyVersion("3.15.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("3.15.0.0")]
+[assembly: System.Reflection.AssemblyVersion("3.15.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("3.15.1.0")]
 
 namespace NetCollect
 {
     // ------------------------------------------------------------------ application / tray
     static class App
     {
-        public const string Version = "3.15.0";
+        public const string Version = "3.15.1";
         public static string ProgramDir, DataDir, Token, SshPath, SshVersion = "";
         public static int Port;
         public static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
@@ -1064,7 +1064,7 @@ namespace NetCollect
                 "-o", kh,
                 "-o", "PubkeyAuthentication=no", "-o", "GSSAPIAuthentication=no",
                 "-o", batch ? "BatchMode=yes" : "PreferredAuthentications=keyboard-interactive,password",
-                "-o", "NumberOfPasswordPrompts=1", "-o", "ConnectTimeout=10",
+                "-o", "NumberOfPasswordPrompts=1", "-o", "ConnectTimeout=5",
                 "-o", "ServerAliveInterval=1", "-o", "ServerAliveCountMax=30" };
             if (legacy) a.AddRange(LegacyArgs());
             a.Add("-l"); a.Add("\"" + user.Replace("\"", "") + "\"");
@@ -1112,11 +1112,11 @@ namespace NetCollect
 
         void RunOnce()
         {
-            Status("connecting", (telnet ? "telnet " : "ssh ") + user + "@" + ip);
-            job.AddLog(ip + " \u203a connecting as " + user + (telnet ? " with TELNET (unencrypted)" : "") + " \u2026");
+            Status("connecting", telnet ? "telnet " + ip + " (password only)" : "ssh " + user + "@" + ip);
+            job.AddLog(ip + " \u203a " + (telnet ? "connecting with TELNET (unencrypted, password only)" : "connecting as " + user) + " \u2026");
             if (telnet) NetCollect.Log.Warn(ip + ": telnet to port 23 (SSH failed, telnet fallback allowed for this site)");
             else NetCollect.Log.Info(ip + ": \"" + App.SshPath + "\" " + SshArgs());
-            using (s = telnet ? (ICliSession)new TelnetSession(ip, 23, 10000) : new PtySession(App.SshPath, SshArgs(), 1000, 60))
+            using (s = telnet ? (ICliSession)new TelnetSession(ip, 23, 5000) : new PtySession(App.SshPath, SshArgs(), 1000, 60))
             {
                 var lw = Stopwatch.StartNew();
                 Login();
@@ -1127,7 +1127,7 @@ namespace NetCollect
                 if (prompt.TrimEnd().EndsWith(">") && vendor != "fortinet") Enable();
                 if (!Profiles.Commands.ContainsKey(vendor)) { Status("detecting", "show version"); vendor = Detect(); }
                 lock (job.Lk) item["vendor"] = vendor;
-                job.AddLog(ip + " " + hostname + " \u203a logged in as " + user + " (" + vendor + ", " + (loginMs / 1000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " s)" + (legacy ? " using legacy SSH algorithms" : ""));
+                job.AddLog(ip + " " + hostname + " \u203a logged in " + (telnet ? "with telnet" : "as " + user) + " (" + vendor + ", " + (loginMs / 1000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " s)" + (legacy ? " using legacy SSH algorithms" : ""));
                 foreach (string c in Profiles.Paging[vendor]) Run(c, 20000);
 
                 string[] cmds = Profiles.Commands[vendor];
@@ -1197,7 +1197,7 @@ namespace NetCollect
         {
             var total = Stopwatch.StartNew();
             var quiet = Stopwatch.StartNew();
-            int handled = 0, lastLen = 0, secrets = 0, pokes = 0;
+            int handled = 0, lastLen = 0, secrets = 0, pokes = 0, userPrompts = 0;
             bool authed = false;
             while (true)
             {
@@ -1228,7 +1228,10 @@ namespace NetCollect
                 }
                 if (Regex.IsMatch(tail, @"(user ?name|login)\s*:\s*$", RegexOptions.IgnoreCase))
                 {
-                    s.SendSecret(user); handled = s.Length; continue;
+                    // telnet logs in with the password only: an empty answer to a username prompt
+                    if (telnet) { if (++userPrompts > 2) throw new CollectFailed("telnet asks for a username - telnet login uses the password only"); s.SendKey('\r'); }
+                    else s.SendSecret(user);
+                    handled = s.Length; continue;
                 }
                 if (Regex.IsMatch(fresh, @"press any key|any key to continue", RegexOptions.IgnoreCase))
                 {
@@ -1339,7 +1342,7 @@ namespace NetCollect
                     if (secrets++ >= 1) break;
                     s.SendSecret(enablePw != "" ? enablePw : pw); handled = s.Length; continue;
                 }
-                if (Regex.IsMatch(tail, @"(user ?name|login)\s*:\s*$", RegexOptions.IgnoreCase)) { s.SendSecret(user); handled = s.Length; continue; }
+                if (Regex.IsMatch(tail, @"(user ?name|login)\s*:\s*$", RegexOptions.IgnoreCase)) { if (telnet) s.SendKey('\r'); else s.SendSecret(user); handled = s.Length; continue; }
                 if (IsPrompt(tail) && tail.EndsWith("#")) { prompt = tail; return; }
                 if (IsPrompt(tail) && tail.EndsWith(">") && w.ElapsedMilliseconds > 3000) break;
             }
@@ -1587,7 +1590,7 @@ namespace NetCollect
             }
             if (App.SshPath == null) throw new Exception("Windows OpenSSH client not found");
             var args = new List<string> { "-F", "none", "-o", "StrictHostKeyChecking=accept-new", "-o", Collector.KnownHostsArg(Collector.KnownHostsPath()),
-                "-o", "NumberOfPasswordPrompts=" + (pw != "" ? "1" : "3") };
+                "-o", "NumberOfPasswordPrompts=" + (pw != "" ? "1" : "3"), "-o", "ConnectTimeout=5" };
             args.AddRange(Collector.LegacyArgs());
             if (user != "") { args.Add("-l"); args.Add(Q(user)); }
             args.Add(ip);

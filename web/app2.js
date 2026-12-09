@@ -59,10 +59,25 @@ function renderMain() {
   if (ui.tab === 'import') { ui.tab = 'collect'; ui.impOpen = true; }
   if (!TABS.some(t => t[0] === ui.tab) && !(APP && ui.tab === 'creds') && ui.tab !== 'settings') ui.tab = 'topology';
   if (ui.tab === 'topology') { ui._viewTab = 'topology'; return renderTopology(m); }
-  const oldView = $('.view', m), keepY = oldView && ui._viewTab === ui.tab ? oldView.scrollTop : 0; ui._viewTab = ui.tab;
+  const oldView = $('.view', m), same = oldView && ui._viewTab === ui.tab, keepY = same ? oldView.scrollTop : 0; ui._viewTab = ui.tab;
+  // inner scroll boxes (the switch list, the job log, tables) keep their position too
+  const inner = same ? $$('.tbl-wrap, #cLog', m).map(e => e.scrollTop) : [];
   m.innerHTML = `<div class="view"><div class="page" id="page"></div></div>`;
   const pg = $('#page');
-  if (keepY) { const v = $('.view', m); const back = () => { if (v.isConnected) v.scrollTop = keepY; }; requestAnimationFrame(back); setTimeout(back, 120); setTimeout(back, 400); }
+  if (keepY || inner.some(Boolean)) {
+    // parts of a page arrive later (previous collections, schedule…): keep restoring while the page grows,
+    // until the user scrolls himself or 3 s have passed
+    const v = $('.view', m); let stop = false;
+    const back = () => {
+      if (stop || !v.isConnected) return;
+      if (keepY) v.scrollTop = keepY;
+      $$('.tbl-wrap, #cLog', v).forEach((e, i) => { if (inner[i]) e.scrollTop = inner[i]; });
+    };
+    const quit = () => { stop = true; ro?.disconnect(); ['wheel', 'mousedown', 'keydown', 'touchstart'].forEach(t => v.removeEventListener(t, quit, true)); };
+    ['wheel', 'mousedown', 'keydown', 'touchstart'].forEach(t => v.addEventListener(t, quit, true));
+    let ro = null; try { ro = new ResizeObserver(back); ro.observe(pg); } catch (e) { }
+    requestAnimationFrame(back); setTimeout(back, 120); setTimeout(back, 400); setTimeout(back, 1200); setTimeout(quit, 3000);
+  }
   ({ settings: renderSettings, creds: renderCreds, collect: APP ? renderCollectWithImport : renderImport, ifaces: renderIfaces, switches: renderSwitches, stp: renderStp, lldp: renderLldp, insights: renderInsights, ping: renderPing, export: renderExport })[ui.tab](pg);
 }
 function go(tab, selId) {

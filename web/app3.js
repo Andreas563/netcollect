@@ -35,7 +35,7 @@ function renderSwitches(pg) {
     ...(APP ? [{ k: 'lg', h: 'Login', v: s => credFor(s.ip)?.user || '', html: s => s.ip ? `<a href="#" data-login="${s.id}">${loginLabel(s)}</a>` : '' }] : []),
     { k: 'sn', h: 'Serial', v: s => devSerial(s), html: s => `<span class="mono">${esc(devSerial(s))}</span>` },
     { k: 'mv', h: 'MAC vendor', v: s => macVendor(devMac(s))?.name || '', html: s => devMac(s) ? `<span class="mono" style="font-size:11.5px">${esc(devMac(s))}</span><br>${macVendorHtml(devMac(s), false)}` : '' },
-    { k: 'st', h: 'Status', v: s => s.stub ? 'LLDP only' : s.data ? 'collected' : 'manual', html: s => s.stub ? '<span class="badge">LLDP only</span>' : s.data ? `<span class="badge ok">collected</span>` : '<span class="badge info">manual</span>' },
+    { k: 'st', h: 'Status', v: s => s.stub ? 'LLDP discovered' : s.data ? 'collected' : 'manual', html: s => s.stub ? '<span class="badge">LLDP discovered</span>' : s.data ? `<span class="badge ok">collected</span>` : '<span class="badge info">manual</span>' },
     { k: 'p', h: 'STP', v: s => s.data?.stp?.protocol || '' },
     { k: 'bp', h: 'Bridge prio', v: s => inst(s, id)?.bridgePrio, html: s => R.sw?.id === s.id ? `<b style="color:var(--amber)">${inst(s, id)?.bridgePrio ?? '?'} ROOT</b>` : esc(inst(s, id)?.bridgePrio ?? '') },
     { k: 'tc', h: 'TC count', v: s => inst(s, id)?.tcCount, html: s => { const n = inst(s, id)?.tcCount; return n == null ? '' : `<span style="color:${n >= 10000 ? 'var(--red)' : n >= 1000 ? 'var(--amber)' : 'inherit'}">${fmtN(n)}</span>`; } },
@@ -45,7 +45,7 @@ function renderSwitches(pg) {
     { k: 'c', h: 'Collected', v: s => s.data?.collected || s.importedAt || '', html: s => esc((s.data?.collected || s.importedAt || '').slice(0, 16).replace('T', ' ')) },
     { k: 'a', h: '', v: () => '', html: s => `<a href="#" data-goto="${s.id}" title="Show on topology">◎</a> &nbsp;<a href="#" data-del="${s.id}" title="Remove" style="color:var(--red)">✕</a>` },
   ];
-  pg.innerHTML = `<h2>Devices · ${esc(site().name)}</h2><p class="lead">Switches, routers, firewalls and access points in this site. Edit names, management IPs, type and vendor here – collecting, SSH and the SecureCRT export use this list. “LLDP only” devices were seen as neighbours but not collected yet.</p>
+  pg.innerHTML = `<h2>Devices · ${esc(site().name)}</h2><p class="lead">Switches, routers, firewalls and access points in this site. Edit names, management IPs, type and vendor here – collecting, SSH and the SecureCRT export use this list. “LLDP discovered” devices were seen as neighbours but not collected yet.</p>
     <div class="row" style="margin-bottom:10px"><input type="text" id="swFilter" placeholder="Filter…" value="${esc(ui.filter)}" style="width:220px">
     <button class="btn primary" onclick="addSwitchDialog()">＋ Add device</button><button class="btn" id="bulkAdd">Paste list…</button>
     <span class="muted" style="margin-left:auto">${rows.length} device(s) · ${rows.filter(s => s.ip).length} with IP</span></div>
@@ -88,7 +88,7 @@ function renderStp(pg) {
   const protos = [...new Set(sws.map(s => s.data?.stp?.protocol).filter(Boolean))];
   const regions = [...new Set(sws.map(s => s.data?.region?.region ? `${s.data.region.region} r${s.data.region.revision ?? '?'}` : '').filter(Boolean))];
   const cols = [
-    { k: 'h', h: 'Switch', v: s => s.hostname, html: s => swLink(s) + (R.sw?.id === s.id ? ' <span class="badge warn">ROOT</span>' : '') + (s.stub ? ' <span class="badge">LLDP only</span>' : '') },
+    { k: 'h', h: 'Switch', v: s => s.hostname, html: s => swLink(s) + (R.sw?.id === s.id ? ' <span class="badge warn">ROOT</span>' : '') + (s.stub ? ' <span class="badge">LLDP discovered</span>' : '') },
     { k: 'd', h: 'Hops', v: s => depth[s.id] },
     { k: 'bp', h: 'Prio', v: s => inst(s, id)?.bridgePrio },
     { k: 'mac', h: 'Bridge MAC', v: s => inst(s, id)?.bridgeMac, html: s => `<span class="mono">${esc(inst(s, id)?.bridgeMac || '')}</span>` },
@@ -133,7 +133,7 @@ function renderLldp(pg) {
   const show = rows.filter(r => (!ui.lonlySw || r.sw || r.t) && (!f || [r.s.hostname, r.n.local, r.n.sysName, r.n.chassis, r.n.portId, r.n.mgmt].join(' ').toLowerCase().includes(f)));
   const cols = [
     { k: 'l', h: 'Local port', v: r => r.n.local, html: r => `<span class="mono">${esc(r.n.local)}</span>` },
-    { k: 'n', h: 'Neighbour', v: r => r.n.sysName || r.n.chassis, html: r => r.t ? swLink(r.t) + (r.t.stub ? ' <span class="badge">LLDP only</span>' : '') : esc(r.n.sysName || r.n.chassis || '') },
+    { k: 'n', h: 'Neighbour', v: r => r.n.sysName || r.n.chassis, html: r => r.t ? swLink(r.t) + (r.t.stub ? ' <span class="badge">LLDP discovered</span>' : '') : esc(r.n.sysName || r.n.chassis || '') },
     { k: 'p', h: 'Neighbour port', v: r => r.n.portId, html: r => `<span class="mono">${esc(r.n.portId || '')}</span>${r.n.portDesc && r.n.portDesc !== r.n.portId ? ' <span class="muted">' + esc(r.n.portDesc) + '</span>' : ''}` },
     { k: 'ip', h: 'Mgmt IP', v: r => r.n.mgmt, html: r => `<span class="mono">${esc(r.n.mgmt || '')}</span>` },
     { k: 'mv', h: 'MAC vendor', v: r => macVendor(r.n.chassisMac || r.n.chassis)?.name || '', html: r => { const m = r.n.chassisMac || normMac(r.n.chassis); return m ? `<span class="mono" style="font-size:11.5px">${esc(m)}</span><br>${macVendorHtml(m)}` : ''; } },
@@ -183,7 +183,7 @@ function renderLldp(pg) {
   $('#lCloseAll').onclick = () => { ui.lOpen = {}; renderLldp(pg); };
   if ($('#addAllN')) $('#addAllN').onclick = () => {
     for (const r of unknownSw) { const n = r.n; if (!findSwitchFor(site().id, n, r.s.id)) createStub(site().id, n, r.s); }
-    relink(); save(); renderLldp(pg); renderSites(); toast('Added as “LLDP only” switches. Fill in missing IPs on the Devices tab.');
+    relink(); save(); renderLldp(pg); renderSites(); toast('Added as “LLDP discovered” switches. Fill in missing IPs on the Devices tab.');
   };
 }
 
@@ -375,7 +375,7 @@ function renderExport(pg) {
   $('#mdBtn').onclick = () => download(`${safeName(s.name)}-stp-insights.md`, insightsMarkdown(analyze()), 'text/markdown');
   $('#swCsv').onclick = () => { const id = curInst(); download(`${safeName(s.name)}-switches.csv`, 'hostname,ip,vendor,model,role,stp,bridge_prio,bridge_mac,root_port,root_cost,tc_count,last_tc_sec\r\n' + sws.map(x => { const I = inst(x, id) || {}; return [x.hostname, x.ip, x.vendor, x.model, x.role, x.data?.stp?.protocol, I.bridgePrio, I.bridgeMac, I.rootPort, I.rootCost, I.tcCount, I.tcLastSec].map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','); }).join('\r\n'), 'text/csv'); };
   $('#lkCsv').onclick = () => { const id = curInst(); download(`${safeName(s.name)}-cables.csv`, 'switch_a,port_a,role_a,switch_b,port_b,role_b,media,label,source\r\n' + siteLinks().map(l => { const A = swById(l.a.sw), B = swById(l.b.sw); return [A?.hostname, l.a.port, stpPort(A, l.a.port, id)?.role, B?.hostname, l.b.port, stpPort(B, l.b.port, id)?.role, l.media, l.label, l.src].map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','); }).join('\r\n'), 'text/csv'); };
-  $('#clrData').onclick = async () => { if (!await confirmBox('Clear collected data', `Remove imported STP/LLDP data, LLDP-only switches and LLDP cables in <b>${esc(s.name)}</b>? Manually added switches, positions, hand-drawn cables and the map stay.`, 'Clear', true)) return;
+  $('#clrData').onclick = async () => { if (!await confirmBox('Clear collected data', `Remove imported STP/LLDP data, LLDP-discovered switches and LLDP cables in <b>${esc(s.name)}</b>? Manually added switches, positions, hand-drawn cables and the map stay.`, 'Clear', true)) return;
     const stubIds = new Set(sws.filter(x => x.stub).map(x => x.id)); P.switches = P.switches.filter(x => !stubIds.has(x.id)); for (const x of siteSw()) { delete x.data; delete x.importedAt; }
     P.links = P.links.filter(l => l.siteId !== s.id || l.src === 'manual'); save(); render(); };
   $('#resetAll').onclick = async () => { if (!await confirmBox('Reset everything', 'Delete all sites, switches, cables and maps from this browser? Save a project file first if you may need it.', 'Reset', true)) return; P = newProject(); ui.sel = null; save(true); render(); };
