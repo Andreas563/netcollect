@@ -616,6 +616,11 @@ function analyze(sid = site().id, id = curInst()) {
       add('warn', 'Topology-change trail', concl, { list: path.filter(p => p.port).map(p => `${p.sw.hostname}: ${p.how} ${p.port}${p.n != null ? ` (${fmtN(p.n)} TCN-Rx)` : ''}${p.next ? '  →  ' + p.next.hostname : ''}`).join('\n'), who: path.map(p => p.sw.id) });
     }
   }
+  // collected over telnet (SSH failed): the login crosses the network unencrypted
+  const viaTelnet = siteSw().filter(x => x.data?.via === 'telnet');
+  for (const x of viaTelnet) add('warn', `${x.hostname}: collected with telnet – SSH did not work`,
+    'SSH could not connect to this switch, so it was collected with telnet: the username, password and output crossed the network unencrypted. Enable SSH on the switch (and turn telnet off when SSH works), then collect again without the telnet fallback.',
+    { who: [x.id], fix: ({ arubacx: 'configure terminal\nssh server vrf mgmt   ! or: ssh server vrf default\nno telnet server   ! only after SSH works\nend', aruba: 'configure\ncrypto key generate ssh rsa bits 2048\nip ssh\nno telnet-server   ! only after SSH works\nexit', cisco: 'configure terminal\nip domain name <your.domain>\ncrypto key generate rsa modulus 2048\nip ssh version 2\nline vty 0 15\n transport input ssh   ! only after SSH works\nend', fortinet: 'config system interface\n    edit "<mgmt-interface>"\n        set allowaccess ping https ssh\n    next\nend' })[x.vendor] || '' });
   // host ports not edge
   for (const s of withStp) {
     const ps = hostPortsNotEdge(s, id);

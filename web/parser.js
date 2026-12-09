@@ -787,7 +787,7 @@ const Parser = (() => {
   function parse(text, fileName) {
     const { meta, secs } = sections(text);
     const vendor = detectVendor(text, meta);
-    const out = { vendor, hostname: '', model: '', version: '', serial: '', mgmtIp: '', uptime: '', uptimeSec: null, collected: meta.collected || '',
+    const out = { vendor, hostname: '', model: '', version: '', serial: '', mgmtIp: '', uptime: '', uptimeSec: null, collected: meta.collected || '', via: meta.via || 'ssh',
       target: meta.target || '', siteHint: meta.site || '', stp: { protocol: '', enabled: null, instances: {} }, region: {}, ports: {}, lldp: [], location: '', baseMac: '' };
     const prompts = secs.map(s => s.prompt).filter(Boolean);
     const runSec = pick(secs, /^(show (run|running-config|full-configuration)|show$|show configuration)/).pop();

@@ -35,15 +35,15 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyTitle("NETCOLLECT")]
 [assembly: System.Reflection.AssemblyProduct("NETCOLLECT")]
 [assembly: System.Reflection.AssemblyDescription("Read-only network collector and topology viewer")]
-[assembly: System.Reflection.AssemblyVersion("3.14.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("3.14.0.0")]
+[assembly: System.Reflection.AssemblyVersion("3.15.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("3.15.0.0")]
 
 namespace NetCollect
 {
     // ------------------------------------------------------------------ application / tray
     static class App
     {
-        public const string Version = "3.14.0";
+        public const string Version = "3.15.0";
         public static string ProgramDir, DataDir, Token, SshPath, SshVersion = "";
         public static int Port;
         public static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
@@ -454,7 +454,98 @@ namespace NetCollect
         }
     }
 
-    sealed class PtySession : IDisposable
+    /// <summary>A CLI session to a switch: ssh.exe in a pseudo console, or (only if the user allowed it) telnet.</summary>
+    interface ICliSession : IDisposable
+    {
+        int Length { get; }
+        string TextFrom(int pos);
+        bool Exited { get; }
+        string ExitCode { get; }
+        void SendCommand(string cmd);
+        void SendSecret(string s);
+        void SendKey(char k);
+    }
+
+    /// <summary>Minimal telnet client (RFC 854): refuses every option except echo / suppress-go-ahead from the switch.
+    /// Used only when the user ticked "Try telnet if SSH fails". Commands pass the same read-only guard as SSH.</summary>
+    sealed class TelnetSession : ICliSession
+    {
+        readonly TcpClient tcp; readonly NetworkStream ns; readonly Thread reader;
+        readonly StringBuilder raw = new StringBuilder(); readonly object lk = new object(), wlk = new object();
+        volatile bool closed; bool disposed;
+        public TelnetSession(string host, int port, int timeoutMs)
+        {
+            tcp = new TcpClient();
+            var ar = tcp.BeginConnect(host, port, null, null);
+            if (!ar.AsyncWaitHandle.WaitOne(timeoutMs)) { try { tcp.Close(); } catch { } throw new CollectFailed("telnet: connection timed out (port " + port + ")"); }
+            try { tcp.EndConnect(ar); }
+            catch (SocketException e) { try { tcp.Close(); } catch { } throw new CollectFailed("telnet: " + (e.SocketErrorCode == SocketError.ConnectionRefused ? "connection refused - telnet is not enabled on the switch" : e.Message)); }
+            tcp.NoDelay = true;
+            ns = tcp.GetStream();
+            reader = new Thread(Read) { IsBackground = true, Name = "telnet " + host };
+            reader.Start();
+        }
+        void Read()
+        {
+            var buf = new byte[8192]; var text = new List<byte>();
+            int state = 0; byte verb = 0;   // 0 data, 1 after IAC, 2 after IAC verb, 3 in SB, 4 IAC in SB
+            try
+            {
+                while (true)
+                {
+                    int n = ns.Read(buf, 0, buf.Length);
+                    if (n <= 0) break;
+                    text.Clear();
+                    for (int i = 0; i < n; i++)
+                    {
+                        byte b = buf[i];
+                        switch (state)
+                        {
+                            case 0: if (b == 255) state = 1; else if (b != 0) text.Add(b); break;
+                            case 1:
+                                if (b == 255) { text.Add(255); state = 0; }
+                                else if (b == 250) state = 3;
+                                else if (b >= 251 && b <= 254) { verb = b; state = 2; }
+                                else state = 0;
+                                break;
+                            case 2:
+                                // WILL echo / suppress-go-ahead: accept; anything else: refuse
+                                if (verb == 251) Send(new byte[] { 255, (byte)((b == 1 || b == 3) ? 253 : 254), b });
+                                else if (verb == 253) Send(new byte[] { 255, (byte)(b == 3 ? 251 : 252), b });
+                                state = 0; break;
+                            case 3: if (b == 255) state = 4; break;
+                            case 4: state = b == 240 ? 0 : 3; break;
+                        }
+                    }
+                    if (text.Count > 0) { string t = Encoding.UTF8.GetString(text.ToArray()); lock (lk) raw.Append(t); }
+                }
+            }
+            catch { }
+            closed = true;
+        }
+        void Send(byte[] b) { lock (wlk) { try { ns.Write(b, 0, b.Length); ns.Flush(); } catch { closed = true; } } }
+        void Write(string s)
+        {
+            var o = new List<byte>();
+            foreach (byte b in Encoding.UTF8.GetBytes(s)) { o.Add(b); if (b == 255) o.Add(255); }
+            Send(o.ToArray());
+        }
+        public int Length { get { lock (lk) return raw.Length; } }
+        public string TextFrom(int pos) { lock (lk) { if (pos < 0) pos = 0; if (pos > raw.Length) pos = raw.Length; return raw.ToString(pos, raw.Length - pos); } }
+        public bool Exited { get { return closed; } }
+        public string ExitCode { get { return closed ? "closed" : "open"; } }
+        public void SendCommand(string cmd) { ReadOnlyGuard.Check(cmd); Write(cmd + "\r\n"); }
+        public void SendSecret(string s) { if (s.IndexOf('\r') >= 0 || s.IndexOf('\n') >= 0) throw new InvalidOperationException("invalid secret"); Write(s + "\r\n"); }
+        public void SendKey(char k) { if (k != '\r' && k != ' ') throw new InvalidOperationException("key not allowed"); Write(k == '\r' ? "\r\n" : " "); }
+        public void Dispose()
+        {
+            if (disposed) return; disposed = true; closed = true;
+            try { ns.Close(); } catch { }
+            try { tcp.Close(); } catch { }
+        }
+    }
+
+    sealed class PtySession : ICliSession
     {
         IntPtr hPC = IntPtr.Zero, attrList = IntPtr.Zero;
         Native.PROCESS_INFORMATION pi;
@@ -926,12 +1017,12 @@ namespace NetCollect
         readonly Job job; readonly Dictionary<string, object> item;
         readonly string ip, user, pw, enablePw, runDir, knownHosts;
         string vendor, prompt = "";
-        bool legacy;
-        PtySession s;
+        bool legacy, telnet, telnetFallback;
+        ICliSession s;
 
-        public Collector(Job job, Dictionary<string, object> item, string user, string pw, string enablePw, bool legacy, string runDir)
+        public Collector(Job job, Dictionary<string, object> item, string user, string pw, string enablePw, bool legacy, string runDir, bool telnetFallback = false)
         {
-            this.job = job; this.item = item; this.user = user; this.pw = pw; this.enablePw = enablePw; this.legacy = legacy; this.runDir = runDir;
+            this.job = job; this.item = item; this.user = user; this.pw = pw; this.enablePw = enablePw; this.legacy = legacy; this.runDir = runDir; this.telnetFallback = telnetFallback;
             ip = U.S(item, "ip"); vendor = U.S(item, "vendor");
             if (vendor == "unknown") vendor = "";
             knownHosts = KnownHostsPath();
@@ -981,21 +1072,37 @@ namespace NetCollect
             return string.Join(" ", a);
         }
 
+        /// <summary>SSH could not connect or agree on algorithms (not a wrong password): telnet may help.</summary>
+        static bool SshUnreachable(string m)
+        {
+            return Regex.IsMatch(m ?? "", @"connect to host|Connection (timed out|refused|reset|closed)|No route|Network is unreachable|kex_exchange_identification|ssh ended|no matching|Unable to negotiate|Bad SSH2|Could not resolve", RegexOptions.IgnoreCase)
+                && !Regex.IsMatch(m ?? "", @"authentication failed|password|denied", RegexOptions.IgnoreCase);
+        }
         public void Run()
         {
-            for (int attempt = 0; attempt < 2; attempt++)
+            for (int attempt = 0; attempt < 3; attempt++)
             {
                 try { RunOnce(); return; }
                 catch (LegacyNeeded e)
                 {
-                    if (legacy) { Status("failed", e.Message); job.AddLog(ip + ": " + e.Message); return; }
+                    if (legacy)
+                    {
+                        if (telnetFallback && !telnet) { telnet = true; job.AddLog(ip + ": SSH failed (" + e.Message + ") - trying telnet (unencrypted)"); continue; }
+                        Status("failed", e.Message); job.AddLog(ip + ": " + e.Message); return;
+                    }
                     legacy = true;
                     job.AddLog(ip + ": " + e.Message + " - retrying with legacy SSH algorithms");
                 }
                 catch (OperationCanceledException) { Status("cancelled", ""); return; }
                 catch (Exception e)
                 {
-                    Status("failed", e.Message);
+                    if (telnetFallback && !telnet && e is CollectFailed && SshUnreachable(e.Message))
+                    {
+                        telnet = true;
+                        job.AddLog(ip + ": SSH failed (" + e.Message + ") - trying telnet (unencrypted)");
+                        continue;
+                    }
+                    Status("failed", (telnet ? "telnet: " : "") + e.Message);
                     job.AddLog(ip + ": FAILED - " + e.Message);
                     if (!(e is CollectFailed)) NetCollect.Log.Error(ip + ": " + e);
                     return;
@@ -1005,10 +1112,11 @@ namespace NetCollect
 
         void RunOnce()
         {
-            Status("connecting", "ssh " + user + "@" + ip);
-            job.AddLog(ip + " \u203a connecting as " + user + " \u2026");
-            NetCollect.Log.Info(ip + ": \"" + App.SshPath + "\" " + SshArgs());
-            using (s = new PtySession(App.SshPath, SshArgs(), 1000, 60))
+            Status("connecting", (telnet ? "telnet " : "ssh ") + user + "@" + ip);
+            job.AddLog(ip + " \u203a connecting as " + user + (telnet ? " with TELNET (unencrypted)" : "") + " \u2026");
+            if (telnet) NetCollect.Log.Warn(ip + ": telnet to port 23 (SSH failed, telnet fallback allowed for this site)");
+            else NetCollect.Log.Info(ip + ": \"" + App.SshPath + "\" " + SshArgs());
+            using (s = telnet ? (ICliSession)new TelnetSession(ip, 23, 10000) : new PtySession(App.SshPath, SshArgs(), 1000, 60))
             {
                 var lw = Stopwatch.StartNew();
                 Login();
@@ -1026,7 +1134,7 @@ namespace NetCollect
                 var sb = new StringBuilder();
                 sb.Append("#STPCOLLECT vendor=" + vendor + "\n#STPCOLLECT hostname=" + hostname + "\n#STPCOLLECT target=" + ip +
                           "\n#STPCOLLECT site=" + job.SiteName + "\n#STPCOLLECT collected=" + DateTime.Now.ToString("s") +
-                          "\n#STPCOLLECT tool=NETCOLLECT " + App.Version + " (read-only)\n\n");
+                          "\n#STPCOLLECT tool=NETCOLLECT " + App.Version + " (read-only)" + (telnet ? "\n#STPCOLLECT via=telnet" : "") + "\n\n");
                 string failed = null;
                 var todo = new List<string>(cmds);
                 var timing = new StringBuilder();
@@ -1081,7 +1189,7 @@ namespace NetCollect
                     job.Outputs.Add(U.D("ip", ip, "hostname", hostname, "file", Path.GetFileName(file), "text", text));
                 }
                 if (failed != null) { Status("partial", failed); job.AddLog(ip + " " + hostname + " \u203a PARTIAL - " + failed + " - saved " + Path.GetFileName(file)); }
-                else { Status("done", vendor + ", " + todo.Count + " commands"); job.AddLog(ip + " " + hostname + " \u203a all " + todo.Count + " commands done - saved " + Path.GetFileName(file)); }
+                else { Status("done", vendor + ", " + todo.Count + " commands" + (telnet ? " (via telnet)" : "")); job.AddLog(ip + " " + hostname + " \u203a all " + todo.Count + " commands done - saved " + Path.GetFileName(file)); }
             }
         }
 
@@ -1134,7 +1242,8 @@ namespace NetCollect
                     string code = s.ExitCode;
                     NetCollect.Log.Warn(ip + ": ssh exited with code " + code + " after " + total.ElapsedMilliseconds + " ms. Raw bytes received: " + s.Length +
                         ". Transcript:\n----\n" + Scrub(tr.Length > 3000 ? tr.Substring(tr.Length - 3000) : tr) + "\n----");
-                    string diag = Diagnose();
+                    string diag = telnet ? "" : Diagnose();
+                    if (telnet) throw new CollectFailed("telnet connection closed" + (last != "" ? ": " + Trunc(last, 160) : ""));
                     var legacyRx = new Regex(@"no matching (key exchange|host key type|cipher|MAC)|Unable to negotiate", RegexOptions.IgnoreCase);
                     if (legacyRx.IsMatch(tr) || legacyRx.IsMatch(diag))
                         throw new LegacyNeeded(Trunc(legacyRx.IsMatch(diag) ? diag : last, 220));
@@ -1295,7 +1404,7 @@ namespace NetCollect
             }
         }
 
-        public static void RunJob(Job job, List<Dictionary<string, object>> hosts, string user, string pw, string enablePw, bool legacy, int parallel, string siteKey = null)
+        public static void RunJob(Job job, List<Dictionary<string, object>> hosts, string user, string pw, string enablePw, bool legacy, int parallel, string siteKey = null, bool telnetFallback = false)
         {
             string runDir = Path.Combine(App.DataDir, "collected", U.SafeName(job.SiteName), DateTime.Now.ToString("yyyy-MM-dd_HHmmss"));
             Directory.CreateDirectory(runDir);
@@ -1309,7 +1418,7 @@ namespace NetCollect
                 if (Creds.Get(U.S(h, "ip"), out hu, out hp, out he) && hp != "") { u = hu; p = hp; e = he; }
                 else if (p == "" && Creds.Get(siteKey ?? "", out hu, out hp, out he)) { u = hu; p = hp; e = he; }
                 if (u == "" || p == "") { job.Set(h, "failed", "no login - enter one on the Collect tab or set a login for this switch"); lock (job.Lk) job.Done++; return; }
-                new Collector(job, h, u, p, e, legacy, runDir).Run();
+                new Collector(job, h, u, p, e, legacy, runDir, telnetFallback).Run();
                 lock (job.Lk) job.Done++;
             }, job);
             var sb = new StringBuilder("ip,hostname,vendor,status,message,file\r\n");
@@ -1863,11 +1972,12 @@ namespace NetCollect
             string projFile = Path.Combine(App.DataDir, "project.json");
             var hosts = new List<Dictionary<string, object>>();
             string siteName = U.S(o, "siteName");
+            bool stel = false;   // telnet fallback allowed for this site
             string skey = "";   // the site's default login ("" = shared default of older sites)
             if (File.Exists(projFile))
             {
                 var proj = App.Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(projFile, Encoding.UTF8));
-                foreach (var site in U.L(proj, "sites")) if (U.S(site, "id") == siteId) { siteName = U.S(site, "name"); skey = U.S(site, "loginKey"); }
+                foreach (var site in U.L(proj, "sites")) if (U.S(site, "id") == siteId) { siteName = U.S(site, "name"); skey = U.S(site, "loginKey"); stel = U.B(site, "telnetFallback"); }
                 foreach (var sw in U.L(proj, "switches"))
                 {
                     string kind = U.S(sw, "kind");
@@ -1881,7 +1991,7 @@ namespace NetCollect
             lock (job.Lk) job.Items.AddRange(hosts);
             job.AddLog((scheduled ? "Scheduled" : "Collect all") + " run for site " + siteName + " (" + hosts.Count + " switches, saved logins)");
             job.Scheduled = true;
-            try { Collector.RunJob(job, hosts, "", "", "", U.B(o, "legacy"), Math.Max(1, U.I(o, "parallel", 6)), skey); job.State = "done"; }
+            try { Collector.RunJob(job, hosts, "", "", "", U.B(o, "legacy"), Math.Max(1, U.I(o, "parallel", 6)), skey, stel); job.State = "done"; }
             catch (Exception e) { job.AddLog("ERROR: " + e.Message); job.State = "failed"; }
             lock (lk)
             {
@@ -2111,7 +2221,9 @@ namespace NetCollect
                             string en = U.S(b, "enable");
                             bool legacy = U.B(b, "legacy");
                             int par = Math.Max(1, Math.Min(16, U.I(b, "parallel", 6)));
-                            Jobs.Start(job, delegate { Collector.RunJob(job, hosts, user, pw, en, legacy, par, loginKey); });
+                            bool tel = U.B(b, "telnet");
+                            if (tel) job.AddLog("Telnet fallback is allowed for this site: a switch that cannot be reached with SSH is tried with telnet (unencrypted).");
+                            Jobs.Start(job, delegate { Collector.RunJob(job, hosts, user, pw, en, legacy, par, loginKey, tel); });
                             HttpServer.SendJson(s, U.D("id", job.Id));
                             return;
                         }

@@ -155,6 +155,7 @@ function renderCollect(pg) {
           <label>Parallel sessions</label><input type="number" id="cPar" min="1" max="16" value="${st.parallel}" style="width:90px">
           <label></label><label class="chk"><input type="checkbox" id="cSave" ${st.saveLogin ? 'checked' : ''}>Save as default login (encrypted)</label>
           <label></label><label class="chk"><input type="checkbox" id="cLegacy" ${st.legacy ? 'checked' : ''}>Allow legacy SSH algorithms (old ProCurve / IOS: SHA-1/MD5, CBC, DH group 1/14)</label>
+          <label></label><label class="chk" title="Only when SSH cannot connect (port closed, timeout, no common algorithms) – never after a wrong password"><input type="checkbox" id="cTelnet" ${s.telnetFallback ? 'checked' : ''}>Try telnet if SSH fails <span style="color:var(--amber)">– unencrypted: the login and the output cross the network in clear text</span> (this site only)</label>
           <label>SSH on double-click</label><select id="cSshClient">${[['auto', 'SecureCRT if installed, else Windows OpenSSH'], ['securecrt', 'SecureCRT'], ['openssh', 'Windows OpenSSH console']].map(([k, l]) => `<option value="${k}" ${st.sshClient === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
         </div>
         <p style="font-size:12.5px;margin:10px 0 4px">${defaultCred() ? `Saved default login for this site: <b>${esc(defaultCred().user)}</b> ${defaultCred().hasPassword ? '· password saved' : ''}${siteLoginKey(s) === ownSiteKey(s) ? ' <a href="#" id="cForget">forget</a>' : ` <span class="muted">(${esc(loginKeyLabel(siteLoginKey(s)) || '')})</span>`}` : '<span class="muted">No default login saved for this site.</span>'} ${(JOB.creds || []).filter(c => c.key).length ? `· ${(JOB.creds || []).filter(c => c.key).length} switch(es) with their own login` : ''}</p>
@@ -207,9 +208,9 @@ function renderCollect(pg) {
   paintCollectStatus(); paintLog();
   const keep = () => { s.loginUser = $('#cUser').value.trim(); st.username = s.loginUser; CRED.pw = $('#cPw').value; CRED.enable = $('#cEn').value; CRED.community = $('#cComm').value;
     st.parallel = Math.max(1, Math.min(16, +$('#cPar').value || 6)); st.legacy = $('#cLegacy').checked; st.tryUnknown = $('#cTryUnknown').checked; s.subnets = $('#cNets').value;
-    st.saveLogin = $('#cSave').checked; st.sshClient = $('#cSshClient').value; save(); };
+    st.saveLogin = $('#cSave').checked; st.sshClient = $('#cSshClient').value; s.telnetFallback = $('#cTelnet').checked; save(); };
   $('#cLoginKey').onchange = e => { s.loginKey = e.target.value; s.loginUser = defaultCred(s)?.user || ''; CRED.pw = ''; save(); renderMain(); };
-  $$('input,textarea,select', pg).forEach(el => { if (['cUser', 'cPw', 'cEn', 'cComm', 'cPar', 'cLegacy', 'cTryUnknown', 'cNets', 'cSave', 'cSshClient'].includes(el.id)) el.onchange = keep; });
+  $$('input,textarea,select', pg).forEach(el => { if (['cUser', 'cPw', 'cEn', 'cComm', 'cPar', 'cLegacy', 'cTelnet', 'cTryUnknown', 'cNets', 'cSave', 'cSshClient'].includes(el.id)) el.onchange = keep; });
   if ($('#cForget')) $('#cForget').onclick = e => { e.preventDefault(); api('/api/creds', { key: siteLoginKey(s), remove: true }).then(x => { JOB.creds = x; renderMain(); }); };
   $$('[data-csel]', pg).forEach(c => c.onchange = () => { ui.collectSel[c.dataset.csel] = c.checked; });
   $('#cAll').onchange = e => { $$('[data-csel]', pg).forEach(c => { c.checked = e.target.checked; ui.collectSel[c.dataset.csel] = c.checked; }); };
@@ -266,7 +267,7 @@ async function startCollect(list) {
     const hosts = list.map(x => ({ hostname: x.hostname, ip: x.ip, vendor: VENDORS[x.vendor] && x.vendor !== 'unknown' ? x.vendor : '' }));
     let key = siteLoginKey(s);
     if (st.saveLogin && CRED.pw && key !== '') { key = ownSiteKey(s); s.loginKey = key; }   // a typed password is saved as this site's own login, never into another site's
-    const r = await api('/api/collect', { siteId: s.id, siteName: s.name, hosts, username: s.loginUser ?? (defaultCred(s)?.user || ''), password: CRED.pw, enable: CRED.enable, parallel: st.parallel, legacy: st.legacy, save: st.saveLogin && !!CRED.pw, loginKey: key });
+    const r = await api('/api/collect', { siteId: s.id, siteName: s.name, hosts, username: s.loginUser ?? (defaultCred(s)?.user || ''), password: CRED.pw, enable: CRED.enable, parallel: st.parallel, legacy: st.legacy, save: st.saveLogin && !!CRED.pw, loginKey: key, telnet: !!s.telnetFallback });
     if (st.saveLogin && CRED.pw) setTimeout(loadCreds, 500);
     JOB.emptyBefore = new Set(P.sites.filter(x => !siteSw(x.id).some(w => w.data)).map(x => x.id));
     beginJob(r.id, 'collect', s.id, {});
