@@ -35,15 +35,15 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyTitle("NETCOLLECT")]
 [assembly: System.Reflection.AssemblyProduct("NETCOLLECT")]
 [assembly: System.Reflection.AssemblyDescription("Read-only network collector and topology viewer")]
-[assembly: System.Reflection.AssemblyVersion("3.13.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("3.13.0.0")]
+[assembly: System.Reflection.AssemblyVersion("3.14.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("3.14.0.0")]
 
 namespace NetCollect
 {
     // ------------------------------------------------------------------ application / tray
     static class App
     {
-        public const string Version = "3.13.0";
+        public const string Version = "3.14.0";
         public static string ProgramDir, DataDir, Token, SshPath, SshVersion = "";
         public static int Port;
         public static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
@@ -74,8 +74,8 @@ namespace NetCollect
             Mutex mutex = new Mutex(true, "Local\\NETCOLLECT-App-v3", out created);
             if (!created)
             {
-                // already running: ask that copy to open its window, then leave quietly
-                if (SignalRunning()) return;
+                // already running and answering: ask that copy to open its window, then leave quietly
+                if (RunningCopyAnswers() && SignalRunning()) return;
                 // the other copy does not answer (an older version or hung): replace it with this one
                 int me = Process.GetCurrentProcess().Id;
                 foreach (var p in Process.GetProcessesByName("NETCOLLECT"))
@@ -121,7 +121,29 @@ namespace NetCollect
 
             if (Array.IndexOf(args, "--background") < 0) OpenUi();
             Application.Run();
-            GC.KeepAlive(mutex);
+            // the message loop has ended (Exit): release the single-instance lock and end the process for sure,
+            // so a background thread can never keep a half-closed copy alive that blocks the next start
+            try { mutex.ReleaseMutex(); } catch { }
+            Environment.Exit(0);
+        }
+
+        /// <summary>true when the copy that holds the lock has a working web server (it is not hung or half closed)</summary>
+        static bool RunningCopyAnswers()
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                try
+                {
+                    int port = int.Parse(File.ReadAllText(portFile).Trim());
+                    var rq = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + "/");
+                    rq.Timeout = 2500; rq.ReadWriteTimeout = 2500; rq.Proxy = null;
+                    using (var rs = (HttpWebResponse)rq.GetResponse()) if ((int)rs.StatusCode == 200) return true;
+                }
+                catch { }
+                Thread.Sleep(400);
+            }
+            Log.Warn("the running copy does not answer - replacing it");
+            return false;
         }
 
         /// <summary>One-time move of data from the old "STP-Topology" folders (versions 1-2) to the NETCOLLECT folders.</summary>
@@ -202,6 +224,8 @@ namespace NetCollect
                 try { server.Stop(); } catch { }
                 try { File.Delete(portFile); } catch { }
                 Application.Exit();
+                // never leave a copy behind: if something still holds the process after 4 s, end it
+                new Thread(delegate () { Thread.Sleep(4000); Environment.Exit(0); }) { IsBackground = true }.Start();
             };
             if (uiThread != null && uiThread.IsHandleCreated) uiThread.BeginInvoke(a); else a();
         }
@@ -1271,7 +1295,7 @@ namespace NetCollect
             }
         }
 
-        public static void RunJob(Job job, List<Dictionary<string, object>> hosts, string user, string pw, string enablePw, bool legacy, int parallel)
+        public static void RunJob(Job job, List<Dictionary<string, object>> hosts, string user, string pw, string enablePw, bool legacy, int parallel, string siteKey = null)
         {
             string runDir = Path.Combine(App.DataDir, "collected", U.SafeName(job.SiteName), DateTime.Now.ToString("yyyy-MM-dd_HHmmss"));
             Directory.CreateDirectory(runDir);
@@ -1283,7 +1307,7 @@ namespace NetCollect
                 // per-switch login > login typed for this run > saved default login
                 string u = user, p = pw, e = enablePw, hu, hp, he;
                 if (Creds.Get(U.S(h, "ip"), out hu, out hp, out he) && hp != "") { u = hu; p = hp; e = he; }
-                else if (p == "" && Creds.Get("", out hu, out hp, out he)) { u = hu; p = hp; e = he; }
+                else if (p == "" && Creds.Get(siteKey ?? "", out hu, out hp, out he)) { u = hu; p = hp; e = he; }
                 if (u == "" || p == "") { job.Set(h, "failed", "no login - enter one on the Collect tab or set a login for this switch"); lock (job.Lk) job.Done++; return; }
                 new Collector(job, h, u, p, e, legacy, runDir).Run();
                 lock (job.Lk) job.Done++;
@@ -1420,12 +1444,12 @@ namespace NetCollect
         }
 
         /// <summary>Same order as collecting: the device's own login, otherwise the default login.</summary>
-        public static void LoginFor(string ip, out string user, out string pw, out string which)
+        public static void LoginFor(string ip, string siteKey, out string user, out string pw, out string which)
         {
             string en, hu, hp, he;
             user = pw = ""; which = "none";
             if (Creds.Get(ip, out hu, out hp, out he)) { user = hu; pw = hp; which = "own"; }
-            if (pw == "" && Creds.Get("", out hu, out hp, out he))
+            if (pw == "" && Creds.Get(siteKey ?? "", out hu, out hp, out he))
             {
                 if (which == "own" && user != "" && hu != user) { which = "own-user"; pw = ""; }   // own username without a saved password: ask for it
                 else { if (user == "") user = hu; pw = hp; which = which == "own" ? "own+default-password" : "default"; }
@@ -1433,11 +1457,12 @@ namespace NetCollect
             en = null;
         }
 
-        public static string Open(string ip, string client, out string who)
+        public static string Open(string ip, string client, string siteKey, out string who)
         {
             if (!Regex.IsMatch(ip ?? "", @"^[A-Za-z0-9][A-Za-z0-9.\-]*$")) throw new Exception("invalid address");
+            if (siteKey != "" && !Regex.IsMatch(siteKey ?? "", @"^site-[A-Za-z0-9\-]+$")) siteKey = "";
             string user, pw, which;
-            LoginFor(ip, out user, out pw, out which);
+            LoginFor(ip, siteKey, out user, out pw, out which);
             who = which + "|" + user;
             string crt = FindSecureCrt();
             if (client == "securecrt" && crt == null) throw new Exception("SecureCRT was not found");
@@ -1838,10 +1863,11 @@ namespace NetCollect
             string projFile = Path.Combine(App.DataDir, "project.json");
             var hosts = new List<Dictionary<string, object>>();
             string siteName = U.S(o, "siteName");
+            string skey = "";   // the site's default login ("" = shared default of older sites)
             if (File.Exists(projFile))
             {
                 var proj = App.Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(projFile, Encoding.UTF8));
-                foreach (var site in U.L(proj, "sites")) if (U.S(site, "id") == siteId) siteName = U.S(site, "name");
+                foreach (var site in U.L(proj, "sites")) if (U.S(site, "id") == siteId) { siteName = U.S(site, "name"); skey = U.S(site, "loginKey"); }
                 foreach (var sw in U.L(proj, "switches"))
                 {
                     string kind = U.S(sw, "kind");
@@ -1855,7 +1881,7 @@ namespace NetCollect
             lock (job.Lk) job.Items.AddRange(hosts);
             job.AddLog((scheduled ? "Scheduled" : "Collect all") + " run for site " + siteName + " (" + hosts.Count + " switches, saved logins)");
             job.Scheduled = true;
-            try { Collector.RunJob(job, hosts, "", "", "", U.B(o, "legacy"), Math.Max(1, U.I(o, "parallel", 6))); job.State = "done"; }
+            try { Collector.RunJob(job, hosts, "", "", "", U.B(o, "legacy"), Math.Max(1, U.I(o, "parallel", 6)), skey); job.State = "done"; }
             catch (Exception e) { job.AddLog("ERROR: " + e.Message); job.State = "failed"; }
             lock (lk)
             {
@@ -2069,8 +2095,9 @@ namespace NetCollect
                             if (App.SshPath == null) throw new Exception("Windows OpenSSH client (ssh.exe) not found. Add it under Settings > System > Optional features > OpenSSH Client.");
                             if (!Native.ConPtySupported()) throw new Exception("This Windows version has no pseudo console (needs Windows 10 1809 or newer).");
                             if (Jobs.AnyRunning("collect")) throw new Exception("a collection is already running");
-                            string user = U.S(b, "username"), pw = U.S(b, "password");
-                            if (pw != "" && U.B(b, "save")) Creds.Set("", user, pw, U.S(b, "enable"), false);
+                            string user = U.S(b, "username"), pw = U.S(b, "password"), loginKey = U.S(b, "loginKey").Trim();
+                            if (loginKey != "" && !Regex.IsMatch(loginKey, @"^site-[A-Za-z0-9\-]+$")) throw new Exception("invalid login key");
+                            if (pw != "" && U.B(b, "save")) Creds.Set(loginKey, user, pw, U.S(b, "enable"), false);
                             var job = Jobs.Create("collect", U.S(b, "siteId"), U.S(b, "siteName"));
                             var hosts = new List<Dictionary<string, object>>();
                             foreach (var h in U.L(b, "hosts"))
@@ -2084,7 +2111,7 @@ namespace NetCollect
                             string en = U.S(b, "enable");
                             bool legacy = U.B(b, "legacy");
                             int par = Math.Max(1, Math.Min(16, U.I(b, "parallel", 6)));
-                            Jobs.Start(job, delegate { Collector.RunJob(job, hosts, user, pw, en, legacy, par); });
+                            Jobs.Start(job, delegate { Collector.RunJob(job, hosts, user, pw, en, legacy, par, loginKey); });
                             HttpServer.SendJson(s, U.D("id", job.Id));
                             return;
                         }
@@ -2138,7 +2165,7 @@ namespace NetCollect
                         return;
                     case "/api/ssh":
                         {
-                            string who; string cl = Terminal.Open(U.S(b, "ip").Trim(), U.S(b, "client"), out who);
+                            string who; string cl = Terminal.Open(U.S(b, "ip").Trim(), U.S(b, "client"), U.S(b, "loginKey").Trim(), out who);
                             int bar = who.IndexOf('|');
                             HttpServer.SendJson(s, U.D("client", cl, "login", who.Substring(0, bar), "user", who.Substring(bar + 1)));
                         }

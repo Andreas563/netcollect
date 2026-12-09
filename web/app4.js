@@ -13,9 +13,16 @@ function appSettings() { P.settings ||= {}; const s = P.settings; s.username ??=
 function loadCreds() { if (!APP) return Promise.resolve(); return api('/api/creds').then(c => { JOB.creds = c; }).catch(() => { }); }
 const credKey = k => String(k || '').trim().toLowerCase();
 const credFor = ip => ip ? (JOB.creds || []).find(c => c.key && credKey(c.key) === credKey(ip)) : undefined;
-const defaultCred = () => (JOB.creds || []).find(c => c.key === '');
+/** the default login of a site: its own ("site-<id>"), one shared with another site, or "" = the shared default of older projects */
+const siteLoginKey = (s = site()) => s.loginKey ?? '';
+const defaultCred = (s = site()) => (JOB.creds || []).find(c => c.key === siteLoginKey(s));
+const ownSiteKey = (s = site()) => 'site-' + s.id;
+function loginKeyLabel(k) {
+  if (k === '') return 'Shared default login (older sites)';
+  const st = P.sites.find(x => 'site-' + x.id === k); return st ? `Default login of “${st.name}”` : null;
+}
 function loginLabel(sw) {
-  const c = credFor(sw.ip), d = defaultCred();
+  const c = credFor(sw.ip), d = defaultCred(P.sites.find(x => x.id === sw.siteId) || site());
   if (c) return `<span class="badge info">own login</span> ${esc(c.user)}`;
   if (d) return `<span class="muted">default</span> ${esc(d.user)}`;
   return '<span class="muted">none saved</span>';
@@ -39,7 +46,7 @@ function openSsh(sw) {
   if (!sw?.ip) return toast('This device has no management IP – set one in the side panel first.', { err: true });
   if (APP) {
     const how = { own: 'its own login', 'own+default-password': 'its own username and the default password', 'own-user': 'its own username – type the password', default: 'the default login', none: 'no saved login – type it' };
-    api('/api/ssh', { ip: sw.ip, client: appSettings().sshClient }).then(r => toast(`Opening SSH to ${esc(sw.hostname)} in ${esc(r.client)}${r.user ? ` as <b>${esc(r.user)}</b>` : ''} – ${how[r.login] || 'saved login'}.`)).catch(e => toast(esc(e.message), { err: true }));
+    api('/api/ssh', { ip: sw.ip, client: appSettings().sshClient, loginKey: siteLoginKey(P.sites.find(x => x.id === sw.siteId) || site()) }).then(r => toast(`Opening SSH to ${esc(sw.hostname)} in ${esc(r.client)}${r.user ? ` as <b>${esc(r.user)}</b>` : ''} – ${how[r.login] || 'saved login'}.`)).catch(e => toast(esc(e.message), { err: true }));
   } else {
     location.href = 'ssh://' + encodeURIComponent(sw.ip);
     toast(`Opening ssh://${esc(sw.ip)} – handled by SecureCRT or your default SSH app.`);
@@ -55,7 +62,7 @@ function showPendingRogue() {
     <div class="tbl-wrap" style="max-height:360px"><table class="t"><thead><tr><th></th><th>Name / chassis</th><th>Mgmt IP</th><th>Seen from</th><th>Site</th></tr></thead><tbody>
     ${list.map((x, i) => `<tr><td><input type="checkbox" data-rg="${i}" checked></td><td>${esc(x.name)}${x.platform ? `<div class="muted" style="font-size:11.5px">${esc(x.platform)}</div>` : ''}</td><td class="mono">${esc(x.ip || 'unknown')}</td><td>${esc(x.from)} <span class="mono">${esc(x.port)}</span></td><td>${esc(P.sites.find(s => s.id === x.sid)?.name || '')}</td></tr>`).join('')}
     </tbody></table></div>`,
-    buttons: [{ label: 'Ignore all', cls: 'danger', onClick: () => decideRogue(list, list.map(() => false), true) }, { label: 'Decide later', onClick: () => { PENDING.length = 0; } },
+    buttons: [{ label: 'Ignore all', cls: 'danger', onClick: () => decideRogue(list, list.map(() => false), true) }, { label: 'Decide later', onClick: () => { for (const x of PENDING) ROGUE_LATER.add(x.sid + '|' + x.key); PENDING.length = 0; } },
       { label: 'Accept selected', onClick: bg => decideRogue(list, list.map((_, i) => $(`[data-rg="${i}"]`, bg).checked), false) },
       ...(APP ? [{ label: 'Accept & collect selected', cls: 'primary', onClick: bg => decideRogue(list, list.map((_, i) => $(`[data-rg="${i}"]`, bg).checked), false, true) }] : [])] });
 }
@@ -138,10 +145,11 @@ function renderCollect(pg) {
     <p class="lead">The program logs in with the Windows OpenSSH client, runs <b>read-only</b> show commands only, saves the output in the data folder and updates the drawing as each switch finishes. Closing this window keeps the program running in the tray; use <b>Quit</b> to stop it.</p>
     ${warn ? `<div class="ins crit"><div class="tt">${!info.ssh ? 'Windows OpenSSH client not found' : 'Pseudo console not available'}</div><div class="dd">${!info.ssh ? 'Install it: Settings → System → Optional features → Add a feature → “OpenSSH Client”, then restart NETCOLLECT.' : 'Windows 10 version 1809 or newer is required.'}</div></div>` : ''}
     <div class="grid2">
-      <div class="card"><h3>1 · Default login</h3>
-        <p class="muted" style="margin-top:0;font-size:12.5px">Used for every switch that has no login of its own (set those in the list below). <a href="#" onclick="go('creds');return false">See all saved credentials →</a></p>
+      <div class="card"><h3>1 · Default login for “${esc(s.name)}”</h3>
+        <p class="muted" style="margin-top:0;font-size:12.5px">Used for every switch in this site that has no login of its own (set those in the list below). Each site has its own default login – a new site starts empty. <a href="#" onclick="go('creds');return false">See all saved credentials →</a></p>
         <div class="form">
-          <label>Username</label><input type="text" id="cUser" value="${esc(st.username)}" autocomplete="off" spellcheck="false">
+          <label>Use</label><select id="cLoginKey">${[ownSiteKey(s), ...(JOB.creds || []).filter(c => c.key !== ownSiteKey(s) && loginKeyLabel(c.key)).map(c => c.key)].filter((k, i, a) => a.indexOf(k) === i).map(k => { const c = (JOB.creds || []).find(x => x.key === k); return `<option value="${esc(k)}" ${siteLoginKey(s) === k ? 'selected' : ''}>${k === ownSiteKey(s) ? `This site's own login${c ? ' – ' + esc(c.user) : ' (type it below)'}` : esc(loginKeyLabel(k)) + ' – ' + esc(c?.user || '')}</option>`; }).join('')}</select>
+          <label>Username</label><input type="text" id="cUser" value="${esc(s.loginUser ?? defaultCred(s)?.user ?? '')}" autocomplete="off" spellcheck="false">
           <label>Password</label><input type="password" id="cPw" value="${esc(CRED.pw)}" placeholder="${defaultCred()?.hasPassword ? 'saved – leave empty to use it' : ''}" autocomplete="new-password">
           <label>Enable password</label><input type="password" id="cEn" value="${esc(CRED.enable)}" placeholder="only if a switch lands at '>'" autocomplete="new-password">
           <label>Parallel sessions</label><input type="number" id="cPar" min="1" max="16" value="${st.parallel}" style="width:90px">
@@ -149,7 +157,7 @@ function renderCollect(pg) {
           <label></label><label class="chk"><input type="checkbox" id="cLegacy" ${st.legacy ? 'checked' : ''}>Allow legacy SSH algorithms (old ProCurve / IOS: SHA-1/MD5, CBC, DH group 1/14)</label>
           <label>SSH on double-click</label><select id="cSshClient">${[['auto', 'SecureCRT if installed, else Windows OpenSSH'], ['securecrt', 'SecureCRT'], ['openssh', 'Windows OpenSSH console']].map(([k, l]) => `<option value="${k}" ${st.sshClient === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
         </div>
-        <p style="font-size:12.5px;margin:10px 0 4px">${defaultCred() ? `Saved default login: <b>${esc(defaultCred().user)}</b> ${defaultCred().hasPassword ? '· password saved' : ''} <a href="#" id="cForget">forget</a>` : '<span class="muted">No default login saved.</span>'} ${(JOB.creds || []).filter(c => c.key).length ? `· ${(JOB.creds || []).filter(c => c.key).length} switch(es) with their own login` : ''}</p>
+        <p style="font-size:12.5px;margin:10px 0 4px">${defaultCred() ? `Saved default login for this site: <b>${esc(defaultCred().user)}</b> ${defaultCred().hasPassword ? '· password saved' : ''}${siteLoginKey(s) === ownSiteKey(s) ? ' <a href="#" id="cForget">forget</a>' : ` <span class="muted">(${esc(loginKeyLabel(siteLoginKey(s)) || '')})</span>`}` : '<span class="muted">No default login saved for this site.</span>'} ${(JOB.creds || []).filter(c => c.key).length ? `· ${(JOB.creds || []).filter(c => c.key).length} switch(es) with their own login` : ''}</p>
         <p class="muted" style="font-size:12px;margin-bottom:0">Logins are encrypted with Windows DPAPI, so only your Windows user on this PC can read them. The page never gets a saved password back. Set a separate login per switch on the Switches tab or in the side panel. Tip: use a read-only account.</p>
       </div>
       <div class="card"><h3>2 · Find switches <span class="muted" style="font-weight:400">(optional)</span></h3>
@@ -168,6 +176,7 @@ function renderCollect(pg) {
       <button class="btn" id="cGo" ${running || !sws.length ? 'disabled' : ''}>Collect selected</button>
       <button class="btn primary" id="cAllBtn" ${running || !sws.length ? 'disabled' : ''} title="All switches with an IP in this site">⟳ Collect all</button>
       <button class="btn danger" id="cCancel" ${running ? '' : 'disabled'}>Cancel</button></div></div>
+      ${running && JOB.snap.siteId !== s.id ? `<div class="ins warn" style="margin-top:10px"><div class="tt">A ${JOB.snap.type === 'scan' ? 'scan' : 'collection'} is running for “${esc(P.sites.find(x => x.id === JOB.snap.siteId)?.name || 'another site')}”</div><div class="dd">One job runs at a time. Collect here when it has finished (or cancel it on that site's Collect page).</div></div>` : ''}
       <div id="cProg" style="margin:10px 0 0"></div>
       <div class="tbl-wrap" style="margin-top:10px;max-height:420px"><table class="t"><thead><tr><th style="width:28px"><input type="checkbox" id="cAll"></th><th>Hostname</th><th>IP</th><th>Vendor</th><th>Login</th><th>Last collected</th><th>Status</th></tr></thead>
       <tbody>${sws.map(x => `<tr><td><input type="checkbox" data-csel="${x.id}" ${ui.collectSel[x.id] !== false ? 'checked' : ''}></td><td>${swLink(x)}${x.stub ? ' <span class="badge">LLDP only</span>' : ''}</td><td class="mono">${esc(x.ip)}</td><td>${x.kind && x.kind !== 'switch' ? `<span class="badge">${esc(x.kind)}</span>` : esc(VENDORS[x.vendor] || 'auto-detect')}</td>
@@ -196,11 +205,12 @@ function renderCollect(pg) {
   $('#cLogBox').ontoggle = e => { ui.logClosed = !e.target.open; };
   $('#cLogClear').onclick = e => { e.preventDefault(); s.collectLog = []; save(); paintLog(); };
   paintCollectStatus(); paintLog();
-  const keep = () => { st.username = $('#cUser').value.trim(); CRED.pw = $('#cPw').value; CRED.enable = $('#cEn').value; CRED.community = $('#cComm').value;
+  const keep = () => { s.loginUser = $('#cUser').value.trim(); st.username = s.loginUser; CRED.pw = $('#cPw').value; CRED.enable = $('#cEn').value; CRED.community = $('#cComm').value;
     st.parallel = Math.max(1, Math.min(16, +$('#cPar').value || 6)); st.legacy = $('#cLegacy').checked; st.tryUnknown = $('#cTryUnknown').checked; s.subnets = $('#cNets').value;
     st.saveLogin = $('#cSave').checked; st.sshClient = $('#cSshClient').value; save(); };
+  $('#cLoginKey').onchange = e => { s.loginKey = e.target.value; s.loginUser = defaultCred(s)?.user || ''; CRED.pw = ''; save(); renderMain(); };
   $$('input,textarea,select', pg).forEach(el => { if (['cUser', 'cPw', 'cEn', 'cComm', 'cPar', 'cLegacy', 'cTryUnknown', 'cNets', 'cSave', 'cSshClient'].includes(el.id)) el.onchange = keep; });
-  if ($('#cForget')) $('#cForget').onclick = e => { e.preventDefault(); api('/api/creds', { key: '', remove: true }).then(x => { JOB.creds = x; renderMain(); }); };
+  if ($('#cForget')) $('#cForget').onclick = e => { e.preventDefault(); api('/api/creds', { key: siteLoginKey(s), remove: true }).then(x => { JOB.creds = x; renderMain(); }); };
   $$('[data-csel]', pg).forEach(c => c.onchange = () => { ui.collectSel[c.dataset.csel] = c.checked; });
   $('#cAll').onchange = e => { $$('[data-csel]', pg).forEach(c => { c.checked = e.target.checked; ui.collectSel[c.dataset.csel] = c.checked; }); };
   bindGoto(pg);
@@ -254,7 +264,9 @@ async function startCollect(list) {
   if (!hasAny) { toast('Enter username and password first (or save a login per switch).', { err: true }); if (ui.tab !== 'collect') go('collect'); return; }
   try {
     const hosts = list.map(x => ({ hostname: x.hostname, ip: x.ip, vendor: VENDORS[x.vendor] && x.vendor !== 'unknown' ? x.vendor : '' }));
-    const r = await api('/api/collect', { siteId: s.id, siteName: s.name, hosts, username: st.username, password: CRED.pw, enable: CRED.enable, parallel: st.parallel, legacy: st.legacy, save: st.saveLogin && !!CRED.pw });
+    let key = siteLoginKey(s);
+    if (st.saveLogin && CRED.pw && key !== '') { key = ownSiteKey(s); s.loginKey = key; }   // a typed password is saved as this site's own login, never into another site's
+    const r = await api('/api/collect', { siteId: s.id, siteName: s.name, hosts, username: s.loginUser ?? (defaultCred(s)?.user || ''), password: CRED.pw, enable: CRED.enable, parallel: st.parallel, legacy: st.legacy, save: st.saveLogin && !!CRED.pw, loginKey: key });
     if (st.saveLogin && CRED.pw) setTimeout(loadCreds, 500);
     JOB.emptyBefore = new Set(P.sites.filter(x => !siteSw(x.id).some(w => w.data)).map(x => x.id));
     beginJob(r.id, 'collect', s.id, {});
@@ -566,8 +578,9 @@ function paintPing() {
 /* ---------- Credentials page: all saved logins, which devices use them, edit / delete ---------- */
 function credUsers(c) {
   const devs = P.switches.filter(s => s.ip);
-  if (c.key) return devs.filter(s => credKey(s.ip) === credKey(c.key));
-  return devs.filter(s => !credFor(s.ip));        // default login: every device without its own login
+  const siteKeyOf = s => siteLoginKey(P.sites.find(x => x.id === s.siteId) || {});
+  if (c.key === '' || loginKeyLabel(c.key)) return devs.filter(s => !credFor(s.ip) && siteKeyOf(s) === c.key);   // a site default: the site's devices without their own login
+  return devs.filter(s => credKey(s.ip) === credKey(c.key));
 }
 function devChip(s) { const st = P.sites.find(x => x.id === s.siteId); return `<span class="chip" data-cgoto="${s.id}" title="${esc(st?.name || '')} · ${esc(s.ip)}">${esc(s.hostname)}${P.sites.length > 1 ? ` <span class="muted">${esc(st?.name || '')}</span>` : ''}</span>`; }
 function credEditDialog(key, title, after) {
@@ -604,13 +617,13 @@ async function renderCreds(pg) {
   await loadCreds();
   if (ui.tab !== 'creds') return;
   const list = (JOB.creds || []).slice().sort((a, b) => (a.key ? 1 : 0) - (b.key ? 1 : 0) || a.user.localeCompare(b.user) || a.key.localeCompare(b.key));
-  const def = list.find(c => !c.key);
+  const def = list.find(c => c.key === siteLoginKey());
   // credentials grouped by username: which devices log in with which user
   const byUser = {};
   for (const c of list) { const u = credUsers(c); (byUser[c.user] ||= { users: new Set(), entries: 0, dflt: false }); byUser[c.user].entries++; if (!c.key) byUser[c.user].dflt = true; u.forEach(s => byUser[c.user].users.add(s)); }
   const rowsHtml = list.map(c => {
     const users = credUsers(c); const i = (JOB.creds || []).indexOf(c);
-    const name = !c.key ? '<b>Default login</b><div class="muted" style="font-size:11.5px">used by every device without its own login</div>'
+    const name = !c.key || loginKeyLabel(c.key) ? `<b>${esc(loginKeyLabel(c.key) || 'Default login')}</b><div class="muted" style="font-size:11.5px">used by the devices of ${c.key ? 'that site' : 'older sites'} without their own login</div>`
       : users.length ? `<span class="mono">${esc(c.key)}</span>` : `<span class="mono">${esc(c.key)}</span> <span class="badge warn">not used by any device</span>`;
     const chips = users.length > 40 ? users.slice(0, 40).map(devChip).join('') + `<span class="muted"> … and ${users.length - 40} more</span>` : users.map(devChip).join('');
     return `<tr><td>${name}</td><td class="mono">${esc(c.user)}</td><td>${c.hasPassword ? '<span class="flag ok">saved</span>' : '<span class="flag warn">missing</span>'}</td><td>${c.hasEnable ? '<span class="flag ok">saved</span>' : '<span class="dim">–</span>'}</td>
@@ -621,15 +634,15 @@ async function renderCreds(pg) {
   const noLogin = P.switches.filter(s => s.ip && !credFor(s.ip));
   pg.innerHTML = `<h2>Credentials</h2>
     <p class="lead">All saved logins. They are encrypted with Windows DPAPI for your Windows user and stored only on this PC (<span class="mono">%LOCALAPPDATA%\\NETCOLLECT</span>). Passwords are never shown and never sent to this page. A device uses its own login if it has one, otherwise the default login.</p>
-    <div class="row" style="margin-bottom:12px;gap:8px"><button class="btn primary" id="crAdd">＋ Add login for devices…</button>${def ? '' : '<button class="btn" id="crDef">Set default login…</button>'}
+    <div class="row" style="margin-bottom:12px;gap:8px"><button class="btn primary" id="crAdd">＋ Add login for devices…</button>${def ? '' : `<button class="btn" id="crDef">Set default login for “${esc(site().name)}”…</button>`}
       <span class="muted" style="margin-left:auto">${list.length} saved login(s) · ${P.switches.filter(s => s.ip).length} device(s) with IP${!def && noLogin.length ? ` · <span style="color:var(--amber)">${noLogin.length} device(s) without any login</span>` : ''}</span></div>
     ${list.length ? `<div class="card" style="margin-bottom:14px"><h3 style="margin-top:0">By username</h3><div style="display:flex;flex-direction:column;gap:8px">${Object.entries(byUser).map(([u, g]) => `<div><span class="mono"><b>${esc(u)}</b></span> <span class="muted">· ${g.users.size} device(s)${g.dflt ? ' · includes the default login' : ''} · ${g.entries} saved entr${g.entries === 1 ? 'y' : 'ies'}</span></div>`).join('')}</div></div>` : ''}
     ${list.length ? `<div class="tbl-wrap"><table class="t"><thead><tr><th>Login for</th><th>Username</th><th>Password</th><th>Enable</th><th>Changed</th><th>Used by</th><th></th></tr></thead><tbody>${rowsHtml}</tbody></table></div>`
       : '<p class="muted">No saved logins yet. Save the default login on the Collect tab, or add a login for specific devices.</p>'}`;
   const again = () => { if (ui.tab === 'creds') renderCreds(pg); };
   $('#crAdd').onclick = () => credAddDialog(again);
-  if ($('#crDef')) $('#crDef').onclick = () => credEditDialog('', 'Default login', again);
-  $$('[data-cedit]', pg).forEach(b => b.onclick = () => { const c = JOB.creds[+b.dataset.cedit]; credEditDialog(c.key, c.key ? `Login for ${c.key}` : 'Default login', again); });
+  if ($('#crDef')) $('#crDef').onclick = () => { const k = siteLoginKey() === '' ? '' : ownSiteKey(); if (k) site().loginKey = k; save(); credEditDialog(k, loginKeyLabel(k) || 'Default login', again); };
+  $$('[data-cedit]', pg).forEach(b => b.onclick = () => { const c = JOB.creds[+b.dataset.cedit]; credEditDialog(c.key, loginKeyLabel(c.key) || (c.key ? `Login for ${c.key}` : 'Default login'), again); });
   $$('[data-cdel]', pg).forEach(b => b.onclick = async () => {
     const c = JOB.creds[+b.dataset.cdel]; const n = credUsers(c).length;
     if (!await confirmBox('Delete login', `Delete the ${c.key ? 'login for <b>' + esc(c.key) + '</b>' : '<b>default login</b>'} (user <b>${esc(c.user)}</b>)?${n ? `<br><br>${n} device(s) use it${c.key ? ' – they will use the default login instead' : ' and will need another login to collect'}.` : ''}`, 'Delete', true)) return;

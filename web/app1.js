@@ -66,7 +66,15 @@ function fmtAgo(sec) {
   return Math.round(sec / 86400) + ' d';
 }
 
-function newSite(name) { return { id: uid(), name, bg: null, view: { x: 60, y: 80, k: 1 }, inst: '', subnets: '', notes: '' }; }
+function newSite(name) { const id = uid(); return { id, name, bg: null, view: { x: 60, y: 80, k: 1 }, inst: '', subnets: '', notes: '', loginKey: 'site-' + id }; }
+/** everything that belongs to the site that was shown is forgotten when another site is opened: selections,
+   panels, typed passwords - sites are completely separate */
+function siteChanged() {
+  ui.sel = null; ui.multi?.clear(); ui.linkMode = false; ui.bgEdit = false; ui.linkFrom = null;
+  ui.stpSel = null; ui.stpRing = null; ui.stpTrail = null; ui.pcl = null;
+  if (typeof CRED !== 'undefined') { CRED.pw = ''; CRED.enable = ''; CRED.community = ''; }
+  TICK = null;
+}
 function newProject() { const s = newSite('Site 1'); return { version: 1, name: 'My network', activeSiteId: s.id, sites: [s], switches: [], links: [] }; }
 
 let P;
@@ -109,7 +117,21 @@ const site = () => P.sites.find(s => s.id === P.activeSiteId) || P.sites[0];
 const siteSw = (sid = site().id) => P.switches.filter(s => s.siteId === sid);
 const allLinks = (sid = site().id) => P.links.filter(l => l.siteId === sid);
 const siteLinks = (sid = site().id) => allLinks(sid).filter(l => l.src !== 'l3');   // physical cables only
-const swById = id => P.switches.find(s => s.id === id);
+// id -> device index, rebuilt when the device list changes (hundreds of APs made the linear search slow)
+const SWI = { arr: null, len: -1, map: null };
+function swById(id) {
+  if (SWI.arr !== P.switches || SWI.len !== P.switches.length) { SWI.arr = P.switches; SWI.len = P.switches.length; SWI.map = new Map(P.switches.map(s => [s.id, s])); }
+  const s = SWI.map.get(id);
+  if (s && s.id === id) return s;
+  const f = P.switches.find(x => x.id === id); if (f) SWI.map.set(id, f); return f;
+}
+/* values that are the same for one synchronous redraw: cleared again right after it */
+let TICK = null;
+function tickMemo(key, fn) {
+  if (!TICK) { TICK = new Map(); Promise.resolve().then(() => { TICK = null; }); }
+  if (TICK.has(key)) return TICK.get(key);
+  const v = fn(); TICK.set(key, v); return v;
+}
 
 /* ---------- STP helpers ---------- */
 function siteInstances(sid = site().id) {
@@ -118,7 +140,8 @@ function siteInstances(sid = site().id) {
   const arr = [...set].sort((a, b) => (a.startsWith('MST') ? 0 : 1) - (b.startsWith('MST') ? 0 : 1) || parseInt(a.replace(/\D/g, '')) - parseInt(b.replace(/\D/g, '')));
   return arr;
 }
-function curInst() {
+function curInst() { return tickMemo('curInst|' + P.activeSiteId, curInstNow); }
+function curInstNow() {
   const s = site(); const all = siteInstances();
   if (s.inst && all.includes(s.inst)) return s.inst;
   return all.includes('MST0') ? 'MST0' : all.includes('VLAN1') ? 'VLAN1' : all[0] || 'MST0';
@@ -181,6 +204,10 @@ function upsertLink(sid, aId, aPort, bId, bPort, src) {
   return l;
 }
 function relink(sid = site().id) {
+  FS_IDX = fsIndex(sid);
+  try { return relinkInner(sid); } finally { FS_IDX = null; for (const x of siteSw(sid)) delete x._apN; }
+}
+function relinkInner(sid) {
   const sws = siteSw(sid).filter(s => s.data);
   for (const sw of sws) {
     for (const n of sw.data.lldp || []) {
@@ -195,7 +222,7 @@ function relink(sid = site().id) {
           if ((st.rogueIgnored || []).includes(key)) continue;
           const accepted = (st.rogueAccepted || []).includes(key);
           if (!accepted && st.subnets && st.subnets.trim() && !(n.mgmt && ipInScope(st.subnets, n.mgmt))) {
-            if (!PENDING.some(x => x.sid === sid && x.key === key)) PENDING.push({ sid, key, name: n.sysName || n.chassis, ip: n.mgmt || '', from: sw.hostname, port: n.local, platform: n.platform || '' });
+            if (!PENDING.some(x => x.sid === sid && x.key === key) && !ROGUE_LATER.has(sid + '|' + key)) PENDING.push({ sid, key, name: n.sysName || n.chassis, ip: n.mgmt || '', from: sw.hostname, port: n.local, platform: n.platform || '' });
             continue;
           }
           t = createStub(sid, n, sw); if (accepted) t.rogue = true;
@@ -218,9 +245,29 @@ function relink(sid = site().id) {
   const seen = new Set();
   P.links = P.links.filter(l => { if (l.siteId !== sid) return true; const k = (l.src === 'l3' ? 'l3:' : '') + linkKey(l.a.sw, l.a.port, l.b.sw, l.b.port); if (seen.has(k)) return false; seen.add(k); return true; });
 }
+/* free spot for a new device near (x,y). A grid index of the site's devices (with their sizes) is kept for the
+   duration of one relink, so adding hundreds of access points stays fast instead of checking every device each time. */
+let FS_IDX = null;
+function fsIndex(sid) {
+  if (FS_IDX && FS_IDX.sid === sid) return FS_IDX;
+  const idx = { sid, cells: new Map(), cw: 240, ch: 140 };
+  for (const o of siteSw(sid)) fsAdd(idx, o);
+  return idx;
+}
+function fsAdd(idx, o, w) {
+  const e = { o, hw: (w ?? nodeW(o)) / 2 }; const k = Math.floor(o.x / idx.cw) + ',' + Math.floor(o.y / idx.ch);
+  (idx.cells.get(k) || idx.cells.set(k, []).get(k)).push(e);
+}
 function freeSpot(sid, x, y, ignoreId) {
-  const others = siteSw(sid).filter(s => s.id !== ignoreId);
-  const ok = (px, py) => others.every(o => Math.abs(o.x - px) > (nodeW(o) + NODE_W) / 2 + 30 || Math.abs(o.y - py) > NODE_H + 40);
+  const idx = fsIndex(sid);
+  const ok = (px, py) => {
+    const cx = Math.floor(px / idx.cw), cy = Math.floor(py / idx.ch);
+    for (let i = cx - 2; i <= cx + 2; i++) for (let j = cy - 1; j <= cy + 1; j++) for (const e of idx.cells.get(i + ',' + j) || []) {
+      if (e.o.id === ignoreId) continue;
+      if (Math.abs(e.o.x - px) <= e.hw + NODE_W / 2 + 30 && Math.abs(e.o.y - py) <= NODE_H + 40) return false;
+    }
+    return true;
+  };
   if (ok(x, y)) return { x, y };
   for (let r = 1; r < 40; r++) for (let a = 0; a < 8 * r; a++) {
     const ang = a / (8 * r) * Math.PI * 2; const px = Math.round(x + Math.cos(ang) * r * 120), py = Math.round(y + Math.sin(ang) * r * 80);
@@ -228,7 +275,8 @@ function freeSpot(sid, x, y, ignoreId) {
   }
   return { x, y };
 }
-const PENDING = [];   // unknown out-of-scope switches waiting for the user's decision
+const PENDING = [];
+const ROGUE_LATER = new Set();   // “Decide later”: not asked again until the program is restarted   // unknown out-of-scope switches waiting for the user's decision
 const rogueKey = n => shortName((n.sysName || '').replace(/\.\.\.$/, '')) || n.chassisMac || normMac(n.chassis) || n.chassis || '';
 function ipToInt(ip) { const p = String(ip).split('.').map(Number); return p.length === 4 && p.every(x => x >= 0 && x <= 255) ? ((p[0] << 24) >>> 0) + (p[1] << 16) + (p[2] << 8) + p[3] : null; }
 function ipInScope(spec, ip) {
@@ -262,11 +310,17 @@ function createDevice(sid, n, near, kind) {
   const ip = n.mgmt || '';
   const ex = ip && siteSw(sid).find(s => s.ip === ip);
   if (ex) { if (!ex.data && (!ex.kind || ex.kind === 'switch')) ex.kind = kind; return ex; }
-  const pos = freeSpot(sid, (near?.x || 0), (near?.y || 0) + (kind === 'ap' ? 170 : -170));
+  let pos;
+  if (kind === 'ap' && near) {
+    const k = (near._apN = (near._apN ?? siteSw(sid).filter(x => x.kind === 'ap' && neighborsOf(x.id, sid).some(nb => nb.other.sw === near.id)).length)), cols = 8;
+    near._apN++;
+    pos = { x: Math.round(near.x + ((k % cols) - (cols - 1) / 2) * 62), y: Math.round(near.y + 130 + Math.floor(k / cols) * 58) };
+  } else pos = freeSpot(sid, (near?.x || 0), (near?.y || 0) + (kind === 'ap' ? 170 : -170));
   const mv = macVendor(n.chassisMac || n.chassis);
   const d = { id: uid(), siteId: sid, hostname: n.sysName || (mv && !mv.random ? mv.name + ' ' : '') + (n.chassis || ip), ip, vendor: ouiToVendor(mv), model: (n.platform || '').split(',')[0].slice(0, 60), role: 'other', kind, auto: true,
     mac: n.chassisMac || '', x: pos.x, y: pos.y, notes: kind === 'ap' ? `on ${near?.hostname || ''} port ${n.local}` : (kind === 'firewall' ? 'Firewall' : 'Router') + ' seen via LLDP from ' + (near?.hostname || '') };
   P.switches.push(d);
+  if (FS_IDX && FS_IDX.sid === sid) fsAdd(FS_IDX, d);
   return d;
 }
 /** gateway guessing (".1" / default gateway nodes and dotted L3 lines) was removed - clean up what older versions added */
@@ -308,6 +362,7 @@ function createStub(sid, n, near) {
 
 /* ---------- import ---------- */
 function importText(text, fileName, opts = {}) {
+  TICK = null;
   const d = Parser.parse(text, fileName);
   let sid = opts.siteId && P.sites.some(s => s.id === opts.siteId) ? opts.siteId : site().id;
   if (opts.useHeaderSite && d.siteHint) {

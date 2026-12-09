@@ -52,6 +52,7 @@ function renderNav() {
     `<button class="btn ghost sm" id="siteSettings">Site settings</button>`;
 }
 function renderMain() {
+  TICK = null;
   $('#btnCreds')?.classList.toggle('on', ui.tab === 'creds');
   $('#btnSettings')?.classList.toggle('on', ui.tab === 'settings');
   const m = $('#main');
@@ -84,12 +85,12 @@ async function deleteSite() {
   const gone = siteSw(s.id), otherSites = P.sites.filter(x => x.id !== s.id).map(x => x.name);
   P.switches = P.switches.filter(x => x.siteId !== s.id); P.links = P.links.filter(x => x.siteId !== s.id); P.sites = P.sites.filter(x => x.id !== s.id);
   if (!P.sites.length) P.sites.push(newSite('Site 1'));
-  P.activeSiteId = P.sites[0].id; ui.sel = null; ui.multi.clear(); save(); render();
+  P.activeSiteId = P.sites[0].id; siteChanged(); save(); render();
   cleanupFiles(s.id, gone, true, s.name, otherSites);
 }
 function addSite() {
   modal({ title: 'New site', body: `<div class="form"><label>Site name</label><input id="nsName" type="text" placeholder="e.g. Vejle HQ"></div>`,
-    buttons: [{ label: 'Cancel' }, { label: 'Create', cls: 'primary', onClick: bg => { const n = $('#nsName', bg).value.trim(); if (!n) return false; const s = newSite(n); P.sites.push(s); P.activeSiteId = s.id; ui.sel = null; save(); render(); } }] });
+    buttons: [{ label: 'Cancel' }, { label: 'Create', cls: 'primary', onClick: bg => { const n = $('#nsName', bg).value.trim(); if (!n) return false; const s = newSite(n); P.sites.push(s); P.activeSiteId = s.id; siteChanged(); save(); render(); } }] });
 }
 
 /* ---------- switch / link editing ---------- */
@@ -354,6 +355,7 @@ function tcColor(n) {
 }
 const ROLECOL = { core: '#3a2f5c', distribution: '#1d3a57', access: '#1b3a33', other: '#262f3a' };
 function drawTopo() {
+  TICK = null;
   if (!$('#svg')) return;
   applyView(); drawBg();
   if (schemOn()) return drawSchematic();

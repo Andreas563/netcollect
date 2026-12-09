@@ -532,7 +532,7 @@ window.addEventListener('beforeunload', e => { if (P.sites.some(layoutDirty)) { 
 /* ---------- site tab: right-click menu ---------- */
 function cloneSite(s) {
   const ns = JSON.parse(JSON.stringify({ ...s, bg: null })); ns.bg = s.bg ? { ...s.bg } : null;
-  ns.id = uid(); ns.name = s.name + ' (copy)'; delete ns.removed;
+  ns.id = uid(); ns.name = s.name + ' (copy)'; delete ns.removed; ns.loginKey = 'site-' + ns.id;   // a copy starts without a login
   const map = {};
   for (const d of siteSw(s.id)) { const c = JSON.parse(JSON.stringify(d)); c.id = newUuid(); c.uuid = c.id; c.siteId = ns.id; map[d.id] = c.id; P.switches.push(c); }
   const lmap = {};
@@ -575,8 +575,15 @@ function keepPairsTogether(list) {
 function resolveOverlaps(list, pad = schemOn() ? 6 : 26) {
   // stack pairs move as one block so they stay side by side
   const groups = [], used = new Set();
+  const host = apHosts(list), sat = {};
+  for (const S of list) if (S.kind === 'ap' && host[S.id] && list.includes(host[S.id])) (sat[host[S.id].id] ||= []).push(S);
   for (const S of list) {
-    if (used.has(S.id)) continue; used.add(S.id);
+    if (used.has(S.id) || (S.kind === 'ap' && host[S.id] && sat[host[S.id].id])) continue; used.add(S.id);
+    if (sat[S.id]) {   // a switch with its access points (and its stack peer) is one block
+      const pe = S.data?.mclag ? mcPeer(S) : null; const m = [S, ...sat[S.id]];
+      if (pe && list.includes(pe) && !used.has(pe.id)) { used.add(pe.id); m.push(pe, ...(sat[pe.id] || [])); }
+      m.forEach(x => used.add(x.id)); groups.push(m); continue;
+    }
     if (S.group) { const m = list.filter(x => x.group === S.group); m.forEach(x => used.add(x.id)); groups.push(m); continue; }
     const pe = S.data?.mclag ? mcPeer(S) : null;
     if (pe && list.includes(pe) && !used.has(pe.id)) { used.add(pe.id); groups.push([S, pe]); } else groups.push([S]);
@@ -996,11 +1003,38 @@ function tidyLayout(sws, mode, before) {
   SZ = Object.fromEntries(sws.map(S => [S.id, [nodeW(S), nodeH(S)]]));
   try { return tidyInner(sws, mode, before, t0); } finally { SZ = null; }
 }
-function tidyInner(sws, mode, before, t0) {
+function tidyInner(all, mode, before, t0) {
+  // access points are satellites: the heavy steps run on switches / firewalls / routers only, then each switch's
+  // APs are laid out as a compact grid under it and move with it (hundreds of APs stay fast)
+  const sws = all.filter(d => d.kind !== 'ap');
   if (mode !== 'schematic') { try { untangle(sws, mode); } catch (e) { console.error(e); } }
-  keepPairsTogether(sws); keepGroupsTogether(sws, before || {}); resolveOverlaps(sws.filter(d => !schemHidden(d)));
-  if (mode !== 'schematic') { try { clearPaths(sws, mode); autoBend(sws); } catch (e) { console.error(e); } }
+  keepPairsTogether(sws); keepGroupsTogether(sws, before || {});
+  if (mode === 'schematic') { resolveOverlaps(sws); placeAps(all); return performance.now() - t0; }
+  placeAps(all); resolveOverlaps(all);
+  try { clearPaths(sws, mode); } catch (e) { console.error(e); }
+  placeAps(all); resolveOverlaps(all);
+  try { autoBend(sws); } catch (e) { console.error(e); }
   return performance.now() - t0;
+}
+/** the switch an access point hangs off (first non-AP neighbour) */
+function apHosts(list) {
+  const ids = new Set(list.map(s => s.id)), host = {};
+  for (const l of siteLinks()) {
+    const A = swById(l.a.sw), B = swById(l.b.sw); if (!A || !B) continue;
+    if (A.kind === 'ap' && B.kind !== 'ap' && ids.has(A.id) && !host[A.id]) host[A.id] = B;
+    if (B.kind === 'ap' && A.kind !== 'ap' && ids.has(B.id) && !host[B.id]) host[B.id] = A;
+  }
+  return host;
+}
+/** each switch's access points in rows of up to 8 directly under it */
+function placeAps(list) {
+  const host = apHosts(list), by = {};
+  for (const S of list) if (S.kind === 'ap' && host[S.id]) (by[host[S.id].id] ||= []).push(S);
+  for (const [hid, aps] of Object.entries(by)) {
+    const H = swById(hid); aps.sort((a, b) => String(neighborsOf(a.id)[0]?.other.port || '').localeCompare(String(neighborsOf(b.id)[0]?.other.port || ''), undefined, { numeric: true }));
+    const cols = Math.min(8, aps.length), cw = apCompact(aps[0]) ? 62 : 150, rh = apCompact(aps[0]) ? 58 : 70;
+    aps.forEach((a, i) => { a.x = Math.round(H.x + ((i % cols) - (cols - 1) / 2) * cw); a.y = Math.round(H.y + nodeH(H) / 2 + 60 + Math.floor(i / cols) * rh); });
+  }
 }
 let SZ = null;   // sizes cached while tidying (nodeW/nodeH measure text)
 const nodeBox = (S, m = 0) => { const z = SZ?.[S.id] || [nodeW(S), nodeH(S)]; return { l: S.x - z[0] / 2 - m, r: S.x + z[0] / 2 + m, t: S.y - z[1] / 2 - m, b: S.y + z[1] / 2 + m }; };

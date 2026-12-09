@@ -404,14 +404,14 @@ async function openProjectFile(file) {
 /* ============================== global wiring ============================== */
 document.addEventListener('click', e => {
   const st = e.target.closest('[data-site]');
-  if (st) { if (P.activeSiteId !== st.dataset.site) { P.activeSiteId = st.dataset.site; ui.sel = null; ui.linkMode = false; ui.bgEdit = false; save(); render(); } return; }
+  if (st) { if (P.activeSiteId !== st.dataset.site) { P.activeSiteId = st.dataset.site; siteChanged(); save(); render(); } return; }
   if (e.target.closest('#addSite')) return addSite();
   const tb = e.target.closest('[data-tab]');
   if (tb) { ui.tab = tb.dataset.tab; render(); return; }
   if (e.target.closest('#siteSettings')) return siteSettings();
 });
 document.addEventListener('dblclick', e => { if (e.target.closest('[data-site]')) siteSettings(); });
-document.addEventListener('change', e => { if (e.target.id === 'instSel') { site().inst = e.target.value; save(); render(); } });
+document.addEventListener('change', e => { if (e.target.id === 'instSel') { site().inst = e.target.value; TICK = null; save(); render(); } });
 document.addEventListener('keydown', e => {
   if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) || $('.modal-bg')) return;
   if ((e.ctrlKey || e.metaKey) && !e.altKey) {
