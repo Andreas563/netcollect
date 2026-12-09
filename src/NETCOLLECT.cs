@@ -35,15 +35,15 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyTitle("NETCOLLECT")]
 [assembly: System.Reflection.AssemblyProduct("NETCOLLECT")]
 [assembly: System.Reflection.AssemblyDescription("Read-only network collector and topology viewer")]
-[assembly: System.Reflection.AssemblyVersion("3.15.1.0")]
-[assembly: System.Reflection.AssemblyFileVersion("3.15.1.0")]
+[assembly: System.Reflection.AssemblyVersion("3.15.2.0")]
+[assembly: System.Reflection.AssemblyFileVersion("3.15.2.0")]
 
 namespace NetCollect
 {
     // ------------------------------------------------------------------ application / tray
     static class App
     {
-        public const string Version = "3.15.1";
+        public const string Version = "3.15.2";
         public static string ProgramDir, DataDir, Token, SshPath, SshVersion = "";
         public static int Port;
         public static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
@@ -1018,6 +1018,7 @@ namespace NetCollect
         readonly string ip, user, pw, enablePw, runDir, knownHosts;
         string vendor, prompt = "";
         bool legacy, telnet, telnetFallback;
+        int userPrompts;   // how often the device asked for a username during login
         ICliSession s;
 
         public Collector(Job job, Dictionary<string, object> item, string user, string pw, string enablePw, bool legacy, string runDir, bool telnetFallback = false)
@@ -1112,8 +1113,8 @@ namespace NetCollect
 
         void RunOnce()
         {
-            Status("connecting", telnet ? "telnet " + ip + " (password only)" : "ssh " + user + "@" + ip);
-            job.AddLog(ip + " \u203a " + (telnet ? "connecting with TELNET (unencrypted, password only)" : "connecting as " + user) + " \u2026");
+            Status("connecting", telnet ? "telnet " + ip : "ssh " + user + "@" + ip);
+            job.AddLog(ip + " \u203a " + (telnet ? "connecting with TELNET (unencrypted) - username only if the device asks" : "connecting as " + user) + " \u2026");
             if (telnet) NetCollect.Log.Warn(ip + ": telnet to port 23 (SSH failed, telnet fallback allowed for this site)");
             else NetCollect.Log.Info(ip + ": \"" + App.SshPath + "\" " + SshArgs());
             using (s = telnet ? (ICliSession)new TelnetSession(ip, 23, 5000) : new PtySession(App.SshPath, SshArgs(), 1000, 60))
@@ -1127,7 +1128,7 @@ namespace NetCollect
                 if (prompt.TrimEnd().EndsWith(">") && vendor != "fortinet") Enable();
                 if (!Profiles.Commands.ContainsKey(vendor)) { Status("detecting", "show version"); vendor = Detect(); }
                 lock (job.Lk) item["vendor"] = vendor;
-                job.AddLog(ip + " " + hostname + " \u203a logged in " + (telnet ? "with telnet" : "as " + user) + " (" + vendor + ", " + (loginMs / 1000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " s)" + (legacy ? " using legacy SSH algorithms" : ""));
+                job.AddLog(ip + " " + hostname + " \u203a logged in " + (telnet ? "with telnet" + (userPrompts > 0 ? " as " + user : " (password only)") : "as " + user) + " (" + vendor + ", " + (loginMs / 1000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " s)" + (legacy ? " using legacy SSH algorithms" : ""));
                 foreach (string c in Profiles.Paging[vendor]) Run(c, 20000);
 
                 string[] cmds = Profiles.Commands[vendor];
@@ -1197,7 +1198,7 @@ namespace NetCollect
         {
             var total = Stopwatch.StartNew();
             var quiet = Stopwatch.StartNew();
-            int handled = 0, lastLen = 0, secrets = 0, pokes = 0, userPrompts = 0;
+            int handled = 0, lastLen = 0, secrets = 0, pokes = 0; userPrompts = 0;
             bool authed = false;
             while (true)
             {
@@ -1228,9 +1229,9 @@ namespace NetCollect
                 }
                 if (Regex.IsMatch(tail, @"(user ?name|login)\s*:\s*$", RegexOptions.IgnoreCase))
                 {
-                    // telnet logs in with the password only: an empty answer to a username prompt
-                    if (telnet) { if (++userPrompts > 2) throw new CollectFailed("telnet asks for a username - telnet login uses the password only"); s.SendKey('\r'); }
-                    else s.SendSecret(user);
+                    // the username is only sent when the device asks for it (telnet often asks for the password only)
+                    if (++userPrompts > 3) throw new CollectFailed("username asked again - check the username");
+                    s.SendSecret(user);
                     handled = s.Length; continue;
                 }
                 if (Regex.IsMatch(fresh, @"press any key|any key to continue", RegexOptions.IgnoreCase))
@@ -1342,7 +1343,7 @@ namespace NetCollect
                     if (secrets++ >= 1) break;
                     s.SendSecret(enablePw != "" ? enablePw : pw); handled = s.Length; continue;
                 }
-                if (Regex.IsMatch(tail, @"(user ?name|login)\s*:\s*$", RegexOptions.IgnoreCase)) { if (telnet) s.SendKey('\r'); else s.SendSecret(user); handled = s.Length; continue; }
+                if (Regex.IsMatch(tail, @"(user ?name|login)\s*:\s*$", RegexOptions.IgnoreCase)) { s.SendSecret(user); handled = s.Length; continue; }
                 if (IsPrompt(tail) && tail.EndsWith("#")) { prompt = tail; return; }
                 if (IsPrompt(tail) && tail.EndsWith(">") && w.ElapsedMilliseconds > 3000) break;
             }
