@@ -66,7 +66,7 @@ function mergeDevice(keep, dup) {
   const newer = (dup.importedAt || '') > (keep.importedAt || '');
   if (dup.data && (!keep.data || newer)) { keep.data = dup.data; keep.importedAt = dup.importedAt; keep.hostname = dup.hostname || keep.hostname; keep.vendor = dup.vendor || keep.vendor; keep.model = dup.model || keep.model; }
   if (!keep.hostname || isIp(keep.hostname)) keep.hostname = dup.hostname || keep.hostname;
-  keep.ip ||= dup.ip; keep.serial ||= dup.serial; keep.mac ||= dup.mac; keep.vendor ||= dup.vendor; keep.model ||= dup.model;
+  if (dup.ipManual && !keep.ipManual && dup.ip) { keep.ip = dup.ip; keep.ipManual = true; } else keep.ip ||= dup.ip; keep.serial ||= dup.serial; keep.mac ||= dup.mac; keep.vendor ||= dup.vendor; keep.model ||= dup.model;
   if (dup.notes && !(keep.notes || '').includes(dup.notes)) keep.notes = [keep.notes, dup.notes].filter(Boolean).join('\n');
   if (keep.data) { keep.stub = false; keep.auto = false; }
   if (dup.kind && dup.kind !== 'switch' && !keep.data) keep.kind = dup.kind;

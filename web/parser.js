@@ -90,10 +90,46 @@ const Parser = (() => {
     const port = p => (r.ports[normPort(p)] ||= { name: p, desc: '', edge: false, bpduGuard: false, bpduFilter: false, bpduTimeout: null, rootGuard: false, loopGuard: false, loopProtect: false, shutdown: false, mode: '', access: '', allowed: '', native: '', lag: '', untagged: [], tagged: [], dot1x: false, macAuth: false });
     let curVlan = '';
     let cur = null, curType = '', fortiEdit = null, fortiCtx = '';
-    let mstBlock = false;
+    let mstBlock = false, rctx = '', vrrpOn = '';
+    r.l3 = { meta: {}, vrfs: [], ospf: null, bgp: null };
+    // details of a routed interface: DHCP relay, VRF, gateway redundancy, OSPF
+    const l3m = n => (r.l3.meta[String(n).toLowerCase().replace(/\s+/g, '')] ||= { helpers: [], vrf: '', fhrp: [], ospf: '', shutdown: false, pim: false });
+    const IPRX = '(\\d+\\.\\d+\\.\\d+\\.\\d+)';
+    const l3Line = (name, t) => {
+      let m; const o = l3m(name);
+      if ((m = t.match(/^ip helper-address\s+(?:vrf\s+\S+\s+)?(\d+\.\d+\.\d+\.\d+)/i))) { o.helpers.push(m[1]); return true; }
+      if ((m = t.match(/^(?:vrf attach|vrf forwarding|ip vrf forwarding|vrf member)\s+(\S+)/i))) { o.vrf = m[1]; return true; }
+      if ((m = t.match(/^active-gateway ip\s+(?!mac)(\d+\.\d+\.\d+\.\d+)/i))) { o.fhrp.push({ type: 'VSX active-gateway', vip: m[1] }); return true; }
+      if ((m = t.match(/^standby\s+(\d+)\s+ip\s+(\d+\.\d+\.\d+\.\d+)/i))) { o.fhrp.push({ type: 'HSRP', group: m[1], vip: m[2] }); return true; }
+      if ((m = t.match(/^vrrp\s+(\d+)\s+(?:ip|address)\s+(\d+\.\d+\.\d+\.\d+)/i))) { o.fhrp.push({ type: 'VRRP', group: m[1], vip: m[2] }); return true; }
+      if ((m = t.match(/^vrrp\s+(?:vrid\s+)?(\d+)\b/i))) { vrrpOn = m[1]; return true; }
+      if (vrrpOn && (m = t.match(/^(?:virtual-ip-address|address)\s+(\d+\.\d+\.\d+\.\d+)/i))) { o.fhrp.push({ type: 'VRRP', group: vrrpOn, vip: m[1] }); return true; }
+      if ((m = t.match(/^ip ospf\s+(?:\d+\s+)?area\s+(\S+)/i))) { o.ospf = m[1]; return true; }
+      if (/^ip pim/i.test(t)) { o.pim = true; return true; }
+      if (/^shutdown$/i.test(t)) { o.shutdown = true; return false; }
+      return false;
+    };
     for (const raw of lines) {
       const line = raw.replace(/\s+$/, '');
       const t = line.trim();
+      // routing protocols and VRFs (top level blocks)
+      if (/^\S/.test(line)) {
+        let m2;
+        if ((m2 = t.match(/^router ospf(?:\s+(\d+))?(?:\s+vrf\s+(\S+))?/i))) { rctx = 'ospf'; r.l3.ospf ||= { process: m2[1] || '', routerId: '', areas: [], networks: [], redistribute: [] }; }
+        else if ((m2 = t.match(/^router bgp\s+(\d+)/i))) { rctx = 'bgp'; r.l3.bgp ||= { asn: m2[1], routerId: '', neighbors: [] }; }
+        else if ((m2 = t.match(/^(?:vrf definition|ip vrf|vrf)\s+(\S+)\s*$/i)) && !/^(attach|forwarding)$/i.test(m2[1])) { if (!r.l3.vrfs.includes(m2[1])) r.l3.vrfs.push(m2[1]); rctx = ''; }
+        else if (!/^(interface|vlan)\b/i.test(t)) rctx = '';
+      } else if (rctx === 'ospf') {
+        let m2;
+        if ((m2 = t.match(/^router-id\s+(\S+)/i))) r.l3.ospf.routerId = m2[1];
+        if ((m2 = t.match(/^area\s+(\S+)/i)) && !r.l3.ospf.areas.includes(m2[1])) r.l3.ospf.areas.push(m2[1]);
+        if ((m2 = t.match(/^network\s+(\S+)\s+(\S+)\s+area\s+(\S+)/i))) { r.l3.ospf.networks.push(m2[1] + ' ' + m2[2] + ' area ' + m2[3]); if (!r.l3.ospf.areas.includes(m2[3])) r.l3.ospf.areas.push(m2[3]); }
+        if ((m2 = t.match(/^redistribute\s+(\S+)/i))) r.l3.ospf.redistribute.push(m2[1]);
+      } else if (rctx === 'bgp') {
+        let m2;
+        if ((m2 = t.match(/^(?:bgp )?router-id\s+(\S+)/i))) r.l3.bgp.routerId = m2[1];
+        if ((m2 = t.match(/^neighbor\s+(\d+\.\d+\.\d+\.\d+)\s+remote-as\s+(\d+)/i))) r.l3.bgp.neighbors.push({ ip: m2[1], as: m2[2] });
+      }
       if (!t) continue;
       let m;
       if ((m = t.match(/^hostname\s+"?([^"\s]+)"?/i))) r.hostname = m[1];
@@ -188,12 +224,12 @@ const Parser = (() => {
         if (fortiCtx === 'system ntp') { if (/^set ntpsync enable/.test(t)) r.ntp.enabled = true; if (/^set ntpsync disable/.test(t)) r.ntp.enabled = false; r.ntp.mode ||= 'NTP'; }
         if (fortiCtx === 'ntpserver' && (m = t.match(/^set server\s+"?([^"\s]+)"?/))) r.ntp.servers.push(m[1]);
         if (fortiCtx === 'system global' && (m = t.match(/^set timezone\s+"?([^"]+)"?/))) r.ntp.timezone = m[1];
-        if (fortiCtx === 'system interface' && (m = t.match(/^set ip\s+(\d+\.\d+\.\d+\.\d+)/))) r.mgmtIps.push(m[1]);
+        if (fortiCtx === 'system interface' && (m = t.match(/^set ip\s+(\d+\.\d+\.\d+\.\d+)(?:\s+(\d+\.\d+\.\d+\.\d+))?/))) { r.mgmtIps.push(m[1]); if (fortiEdit) r.l3Ifs.push({ name: fortiEdit, ip: m[1] + (m[2] ? '/' + maskLen(m[2]) : '') }); }
         continue;
       }
       // interface blocks (Cisco / CX / ProVision)
       if ((m = t.match(/^interface\s+(.+)$/i))) {
-        const name = m[1].trim();
+        const name = m[1].trim(); vrrpOn = '';
         if (/^(vlan\s*\d+|vlan\d+|loopback|mgmt|management)/i.test(name)) { cur = null; curType = 'l3'; l3Name = name; continue; }
         cur = port(name); curType = 'port'; continue;
       }
@@ -206,11 +242,17 @@ const Parser = (() => {
       if (curType === 'l3') {
         if ((m = t.match(/^ip address\s+(\d+\.\d+\.\d+\.\d+)(?:\/(\d+)|\s+(\d+\.\d+\.\d+\.\d+))?/i))) {
           r.mgmtIps.push(m[1]);
-          r.l3Ifs.push({ name: l3Name, ip: m[1] + (m[2] ? '/' + m[2] : m[3] ? '/' + maskLen(m[3]) : '') });
+          r.l3Ifs.push({ name: l3Name, ip: m[1] + (m[2] ? '/' + m[2] : m[3] ? '/' + maskLen(m[3]) : ''), secondary: /secondary/i.test(t) });
         }
-        if ((m = t.match(/^name\s+"?([^"]+)"?/i))) { const last = r.l3Ifs[r.l3Ifs.length - 1]; if (last && last.name === l3Name) last.vname = m[1]; }
+        if ((m = t.match(/^name\s+"?([^"]+)"?/i))) { const last = r.l3Ifs[r.l3Ifs.length - 1]; if (last && last.name === l3Name) last.vname = m[1]; l3m(l3Name).vname = m[1]; }
+        l3Line(l3Name, t);
         continue;
       }
+      if (cur && (m = t.match(/^ip address\s+(\d+\.\d+\.\d+\.\d+)(?:\/(\d+)|\s+(\d+\.\d+\.\d+\.\d+))?/i))) {
+        r.l3Ifs.push({ name: cur.name, ip: m[1] + (m[2] ? '/' + m[2] : m[3] ? '/' + maskLen(m[3]) : ''), routed: true, secondary: /secondary/i.test(t) });
+        continue;
+      }
+      if (cur && /^ip |^vrf |^vrrp|^standby|^active-gateway/i.test(t) && l3Line(cur.name, t)) continue;
       if (cur) {
         if ((m = t.match(/^(?:description|name)\s+"?(.*?)"?$/i))) cur.desc = m[1];
         else if (/^shutdown$|^disable$/i.test(t)) cur.shutdown = true;
@@ -755,6 +797,40 @@ const Parser = (() => {
 
   // ---------------------------------------------------------------- routing table
   const PROTO = { C: 'connected', L: 'local', S: 'static', 'S*': 'static', O: 'ospf', B: 'bgp', R: 'rip', D: 'eigrp', i: 'isis', E: 'egp', K: 'kernel' };
+  // "show ip ospf neighbor(s)": neighbor id, state, address, interface - tolerant of the vendors' column orders
+  function parseOspfNbrs(lines) {
+    const out = [];
+    for (const raw of lines) {
+      const t = raw.trim(); const st = t.match(/\b(FULL|2-?WAY|INIT|EXSTART|EXCHANGE|LOADING|DOWN|ATTEMPT)(\/[\w-]+)?\b/i);
+      const ips = t.match(/\d+\.\d+\.\d+\.\d+/g) || [];
+      if (!st || !ips.length || /^neighbor id|^router id/i.test(t)) continue;
+      const toks = t.split(/\s+/), last = toks[toks.length - 1];
+      out.push({ id: ips[0], addr: ips[1] || ips[0], state: st[1].toUpperCase().replace('2-WAY', '2WAY'), role: (st[2] || '').replace('/', ''), iface: /^\d+\.\d+\.\d+\.\d+$|^\d+$/.test(last) ? '' : last });
+    }
+    return out;
+  }
+  // "show ip bgp summary" / "show bgp all summary": neighbor, remote AS, state (a number = established, prefixes received)
+  function parseBgpSum(lines) {
+    const out = [];
+    for (const raw of lines) {
+      const t = raw.trim(); const m = t.match(/^(\d+\.\d+\.\d+\.\d+)\s+(?:\d\s+)?(\d{1,10})\s+(.*)$/); if (!m) continue;
+      const rest = m[3]; const st = rest.match(/\b(Established|Idle|Active|Connect|OpenSent|OpenConfirm)\b/i);
+      const last = rest.trim().split(/\s+/).pop();
+      out.push({ ip: m[1], as: m[2], state: st ? st[1] : /^\d+$/.test(last) ? 'Established' : last, pfx: !st && /^\d+$/.test(last) ? +last : null });
+    }
+    return out;
+  }
+  // "show standby brief" / "show vrrp brief": interface, group, state, virtual IP
+  function parseFhrp(lines) {
+    const out = [];
+    for (const raw of lines) {
+      const t = raw.trim(); const st = t.match(/\b(Active|Standby|Master|Backup|Init|Listen|Speak)\b/i); const ips = t.match(/\d+\.\d+\.\d+\.\d+/g) || [];
+      if (!st || !ips.length || /^interface\s/i.test(t)) continue;
+      const toks = t.split(/\s+/);
+      out.push({ iface: toks[0], group: (toks[1] || '').replace(/\D/g, ''), state: st[1][0].toUpperCase() + st[1].slice(1).toLowerCase(), vip: ips[ips.length - 1] });
+    }
+    return out;
+  }
   function parseRoutes(lines) {
     const out = []; let last = null, subLen = null, cxPrefix = null;
     const IP = '(\\d+\\.\\d+\\.\\d+\\.\\d+)';
@@ -773,7 +849,7 @@ const Parser = (() => {
         const code = m[1].replace(/\s/g, ''), rest = m[4];
         const via = (rest.match(new RegExp('via ' + IP)) || [])[1] || '';
         const iface = (rest.match(/(?:directly connected|via [\d.]+(?:, [\d:dhmsw]+)?),\s*(\S+)/) || [])[1] || '';
-        last = { prefix: m[2] + '/' + (m[3] || subLen || 32), via, iface, proto: PROTO[code] || PROTO[code[0]] || code.toLowerCase() };
+        last = { prefix: m[2] + '/' + (m[3] || subLen || 32), via, iface: /^[\d:dhmswy]+$|^never$/i.test(iface) ? '' : iface, proto: PROTO[code] || PROTO[code[0]] || code.toLowerCase() };
         out.push(last); continue;
       }
       if (last && (m = t.match(new RegExp('^\\[[\\d/]+\\]\\s+via ' + IP + '(?:,.*?,\\s*(\\S+))?')))) { out.push({ ...last, via: m[1], iface: m[2] || last.iface }); continue; }
@@ -841,13 +917,21 @@ const Parser = (() => {
     let routes = [];
     for (const s of pick(secs, /^(show ip route|get router info routing-table)/)) routes = routes.concat(parseRoutes(s.lines));
     if (!routes.length && cfg) routes = cfg.staticRoutes;
+    { const seen = new Set(); routes = routes.filter(r => { const k = [r.prefix, r.via, r.iface, r.vrf || 'default', r.proto].join('|'); if (seen.has(k)) return false; seen.add(k); return true; }); }   // 'show ip route' + 'all-vrfs'
     const def = routes.find(r => r.prefix === '0.0.0.0/0' && r.via);
+    const L = cfg?.l3 || { meta: {}, vrfs: [], ospf: null, bgp: null };
+    const metaOf = n => L.meta[String(n).toLowerCase().replace(/\s+/g, '')] || {};
     out.l3 = {
-      routing: !!(cfg && cfg.ipRouting), ifs: cfg ? cfg.l3Ifs : [], defaultGw: (def && def.via) || (cfg && cfg.defaultGw) || '',
-      routes: routes.filter(r => r.prefix !== '0.0.0.0/0'),
+      routing: !!(cfg && cfg.ipRouting), defaultGw: (def && def.via) || (cfg && cfg.defaultGw) || '',
+      ifs: (cfg ? cfg.l3Ifs : []).map(x => { const m = metaOf(x.name); return { ...x, vname: x.vname || m.vname || '', helpers: m.helpers || [], vrf: m.vrf || '', fhrp: m.fhrp || [], ospf: m.ospf || '', shutdown: !!m.shutdown, pim: !!m.pim }; }),
+      routes: routes.filter(r => r.prefix !== '0.0.0.0/0'), defaults: routes.filter(r => r.prefix === '0.0.0.0/0'),
+      vrfs: L.vrfs, ospf: L.ospf, bgp: L.bgp,
+      ospfNbrs: pick(secs, /^show ip ospf neighbor/).flatMap(s => parseOspfNbrs(s.lines)),
+      bgpNbrs: pick(secs, /^show (ip )?bgp (all )?summary|^show bgp all summary/).flatMap(s => parseBgpSum(s.lines)),
+      fhrpState: pick(secs, /^show (standby brief|vrrp brief|vrrp)$/).flatMap(s => parseFhrp(s.lines)),
     };
     const extra = out.l3.routes.filter(r => !['connected', 'local', 'direct'].includes(r.proto));
-    out.l3.isL3 = out.l3.routing || extra.length > 0 || out.l3.ifs.length > 1;
+    out.l3.isL3 = out.l3.routing || extra.length > 0 || out.l3.ifs.filter(x => !x.secondary).length > 1 || !!out.l3.ospf || !!out.l3.bgp || out.l3.ifs.some(x => x.fhrp.length || x.helpers.length);
     if (cfg && cfg.mgmtIps.length) out.mgmtIp = cfg.mgmtIps[0];
     const tip = (meta.target || '').match(/\d+\.\d+\.\d+\.\d+/);
     if (tip) out.mgmtIp = tip[0];

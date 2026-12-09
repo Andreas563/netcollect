@@ -37,7 +37,7 @@ function showFile(name, content, note) {
 const safeName = s => String(s || 'site').replace(/[^\w\- .]+/g, '_').trim().replace(/\s+/g, '-');
 
 /* ---------- shell ---------- */
-const TABS = [['topology', 'Topology'], ['collect', 'Collect'], ['switches', 'Devices'], ['stp', 'Spanning-Tree'], ['ifaces', 'Interfaces'], ['lldp', 'LLDP'], ...(APP ? [['ping', 'Ping']] : []), ['insights', 'Insights'], ['export', 'Export']];
+const TABS = [['topology', 'Topology'], ['collect', 'Collect'], ['switches', 'Devices'], ['stp', 'Spanning-Tree'], ['l3', 'Layer 3'], ['ifaces', 'Interfaces'], ['lldp', 'LLDP'], ...(APP ? [['ping', 'Ping']] : []), ['insights', 'Insights'], ['export', 'Export']];
 function render() { renderSites(); renderNav(); renderMain(); $('#projName').textContent = P.name; }
 function renderSites() {
   $('#sites').innerHTML = P.sites.map(s => `<button class="site-tab ${s.id === P.activeSiteId ? 'on' : ''}" data-site="${s.id}" title="Double-click for site settings">${esc(s.name)} <span class="cnt">${siteSw(s.id).filter(x => !x.stub).length}</span></button>`).join('') +
@@ -78,7 +78,7 @@ function renderMain() {
     let ro = null; try { ro = new ResizeObserver(back); ro.observe(pg); } catch (e) { }
     requestAnimationFrame(back); setTimeout(back, 120); setTimeout(back, 400); setTimeout(back, 1200); setTimeout(quit, 3000);
   }
-  ({ settings: renderSettings, creds: renderCreds, collect: APP ? renderCollectWithImport : renderImport, ifaces: renderIfaces, switches: renderSwitches, stp: renderStp, lldp: renderLldp, insights: renderInsights, ping: renderPing, export: renderExport })[ui.tab](pg);
+  ({ settings: renderSettings, creds: renderCreds, collect: APP ? renderCollectWithImport : renderImport, ifaces: renderIfaces, switches: renderSwitches, stp: renderStp, l3: renderL3, lldp: renderLldp, insights: renderInsights, ping: renderPing, export: renderExport })[ui.tab](pg);
 }
 function go(tab, selId) {
   ui.tab = tab; if (selId) ui.sel = { type: 'sw', id: selId };
@@ -691,7 +691,7 @@ function panelSwitch(el, sw) {
   const acts = deviceActions(sw);
   $$('[data-act]', el).forEach(b => b.onclick = () => acts[+b.dataset.act].fn());
   $$('[data-f]', el).forEach(inp => inp.onchange = () => {
-    const f = inp.dataset.f; sw[f] = inp.value.trim();
+    const f = inp.dataset.f; if (f === 'ip') { if (!setIpByHand(sw, inp.value)) { inp.value = sw.ip || ''; return; } } else sw[f] = inp.value.trim();
     if (f === 'siteId') { P.links = P.links.filter(l => l.a.sw !== sw.id && l.b.sw !== sw.id); ui.sel = null; toast('Moved to ' + esc(P.sites.find(s => s.id === sw.siteId).name) + ' (its cables were removed).'); save(); return render(); }
     save(); drawTopo(); if (f === 'hostname') renderSites(); if (f === 'kind') renderPanel();
   });

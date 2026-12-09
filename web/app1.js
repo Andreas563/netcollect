@@ -385,7 +385,7 @@ function importText(text, fileName, opts = {}) {
   if (d.baseMac) sw.mac = d.baseMac;
   sw.uuid ||= newUuid();
   unremove(sid, sw);
-  if (d.mgmtIp && sw.stub) sw.ip = d.mgmtIp;
+  if (d.mgmtIp && sw.stub && !sw.ipManual) sw.ip = d.mgmtIp;
   sw.vendor = d.vendor !== 'unknown' ? d.vendor : (sw.vendor || 'unknown');
   sw.model = d.model || sw.model || '';
   if (sw.stub) { sw.stub = false; if (sw.role === 'other') sw.role = guessRole(sw.hostname); }
@@ -416,6 +416,14 @@ function parseCsv(text) {
   const hdr = (rows.shift() || []).map(h => h.trim().toLowerCase().replace(/^﻿/, ''));
   return rows.filter(r => r.some(x => x.trim())).map(r => Object.fromEntries(hdr.map((h, i) => [h, (r[i] || '').trim()])));
 }
+/** an IP typed by the user is kept: scans, LLDP and imports never replace it (clearing the field makes it automatic again) */
+function setIpByHand(sw, ip) {
+  ip = String(ip || '').trim();
+  if (ip && !isIp(ip) && !/^[A-Za-z0-9][A-Za-z0-9.\-]*$/.test(ip)) { toast('Not a valid IP address or host name.', { err: true }); return false; }
+  const old = sw.ip; sw.ip = ip; sw.ipManual = !!ip;
+  if (old && old !== ip) { const st = P.sites.find(x => x.id === sw.siteId); if (st?.collectStatus?.[old]) delete st.collectStatus[old]; }
+  return true;
+}
 function importHostsCsv(text) {
   const rows = parseCsv(text); let added = 0, updated = 0;
   for (const r of rows) {
@@ -424,6 +432,7 @@ function importHostsCsv(text) {
     if (r.site) { let s = P.sites.find(x => x.name.toLowerCase() === r.site.toLowerCase()); if (!s) { s = newSite(r.site); P.sites.push(s); } sid = s.id; }
     const name = r.hostname || r.name || r.sysname || ip;
     let sw = siteSw(sid).find(s => s.ip === ip) || siteSw(sid).find(s => shortName(s.hostname) === shortName(name));
+    if (sw && sw.ipManual && sw.ip && sw.ip !== ip) continue;   // you set this device's IP by hand – a scan of its old address does not change it
     const v = (r.vendor || '').toLowerCase();
     if (sw) { sw.ip = ip; if (v && (!sw.vendor || sw.vendor === 'unknown')) sw.vendor = v; if (sw.hostname === sw.ip && name !== ip) sw.hostname = name; if (r.mac && !sw.mac) sw.mac = r.mac; if (sw.stub && r.vendor) sw.stub = false; updated++; }
     else {
@@ -615,6 +624,14 @@ function analyze(sid = site().id, id = curInst()) {
       else concl = 'The trail loops; TCs arrive from several directions.';
       add('warn', 'Topology-change trail', concl, { list: path.filter(p => p.port).map(p => `${p.sw.hostname}: ${p.how} ${p.port}${p.n != null ? ` (${fmtN(p.n)} TCN-Rx)` : ''}${p.next ? '  →  ' + p.next.hostname : ''}`).join('\n'), who: path.map(p => p.sw.id) });
     }
+  }
+  // layer 3
+  { const L3 = l3Model();
+    for (const d of L3.dupIps) add('crit', `Duplicate IP ${d.ip}${d.vrf ? ' (VRF ' + d.vrf + ')' : ''} on ${d.owners.length} switches`, 'The same IP address is configured on more than one switch – traffic to it goes to whichever answers ARP first. Unless it is the virtual IP of VRRP/HSRP/active-gateway, change one of them.', { who: d.owners.map(o => o.S.id), list: d.owners.map(o => `${o.S.hostname}  ${o.x.name}`).join('\n') });
+    const nf = L3.subnets.filter(s => s.noFhrp);
+    if (nf.length) add('warn', `${nf.length} subnet(s) have a gateway on 2+ switches without VRRP / HSRP / active-gateway`, 'Several switches have an IP in the same subnet but no shared virtual gateway is configured. Hosts use only one of them as default gateway, so that switch is a single point of failure – or the IPs are left-overs.', { who: [...new Set(nf.flatMap(s => s.gws.map(g => g.S.id)))], list: nf.map(s => `${s.net.padEnd(18)} ${s.gws.map(g => g.S.hostname + ' ' + g.ip).join(', ')}`).join('\n') });
+    if (L3.ospfBad.length) add('warn', `${L3.ospfBad.length} OSPF neighbour(s) not FULL`, 'An OSPF adjacency that stays in INIT / EXSTART / EXCHANGE usually means an MTU mismatch, wrong area / timers / authentication, or a one-way link.', { who: [...new Set(L3.ospfBad.map(x => x.S.id))], list: L3.ospfBad.map(x => `${x.S.hostname}: ${x.n.id} via ${x.n.iface || x.n.addr} – ${x.n.state}`).join('\n') });
+    if (L3.bgpBad.length) add('warn', `${L3.bgpBad.length} BGP peer(s) not established`, 'A BGP session in Idle / Active / Connect is not exchanging routes. Check reachability of the peer, the AS numbers and authentication.', { who: [...new Set(L3.bgpBad.map(x => x.S.id))], list: L3.bgpBad.map(x => `${x.S.hostname}: ${x.n.ip} AS ${x.n.as} – ${x.n.state}`).join('\n') });
   }
   // spanning-tree modes
   { const SM = stpModeSummary();

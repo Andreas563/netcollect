@@ -35,15 +35,15 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyTitle("NETCOLLECT")]
 [assembly: System.Reflection.AssemblyProduct("NETCOLLECT")]
 [assembly: System.Reflection.AssemblyDescription("Read-only network collector and topology viewer")]
-[assembly: System.Reflection.AssemblyVersion("3.16.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("3.16.0.0")]
+[assembly: System.Reflection.AssemblyVersion("3.17.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("3.17.0.0")]
 
 namespace NetCollect
 {
     // ------------------------------------------------------------------ application / tray
     static class App
     {
-        public const string Version = "3.16.0";
+        public const string Version = "3.17.0";
         public static string ProgramDir, DataDir, Token, SshPath, SshVersion = "";
         public static int Port;
         public static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
@@ -395,13 +395,16 @@ namespace NetCollect
         public static readonly Dictionary<string, string[]> Commands = new Dictionary<string, string[]> {
             { "cisco", new[] { "show version", "show running-config", "show spanning-tree", "show spanning-tree detail", "show spanning-tree summary",
                                "show lldp neighbors detail", "show cdp neighbors detail", "show etherchannel summary", "show interfaces status",
-                               "show ip interface brief", "show ip route", "show interfaces", "show interfaces transceiver", "show clock", "show ntp status", "show switch" } },
+                               "show ip interface brief", "show ip route", "show interfaces", "show interfaces transceiver", "show clock", "show ntp status", "show switch",
+                               "show ip ospf neighbor", "show ip bgp summary", "show standby brief", "show vrrp brief" } },
             { "aruba", new[] { "show system", "show running-config", "show spanning-tree", "show spanning-tree detail", "show spanning-tree mst-config",
-                               "show lldp info remote-device", "show trunks", "show interfaces brief", "show interfaces transceivers detail", "show ip route", "show time", "show ntp status", "show sntp", "show vsf", "show stacking" } },
+                               "show lldp info remote-device", "show trunks", "show interfaces brief", "show interfaces transceivers detail", "show ip route", "show time", "show ntp status", "show sntp", "show vsf", "show stacking",
+                               "show ip ospf neighbor", "show vrrp" } },
             { "arubacx", new[] { "show system", "show running-config", "show spanning-tree", "show spanning-tree detail", "show spanning-tree summary root",
                                  "show spanning-tree mst-config", "show spanning-tree mst", "show spanning-tree inconsistent-ports", "show lldp neighbor-info",
                                  "show lldp neighbor-info detail", "show lacp aggregates", "show interface brief", "show interface", "show interface transceiver detail",
-                                 "show ip interface brief", "show ip route", "show clock", "show ntp status", "show vsf", "show vsx status" } },
+                                 "show ip interface brief", "show ip route", "show ip route all-vrfs", "show clock", "show ntp status", "show vsf", "show vsx status",
+                                 "show ip ospf neighbors all-vrfs", "show bgp all summary", "show vrrp brief" } },
             { "fortinet", new[] { "get system status", "show", "get switch stp settings", "diagnose stp instance list",
                                   "get switch lldp neighbors-summary", "get switch lldp neighbors-detail", "get switch trunk", "get switch modules detail", "get router info routing-table all" } },
         };

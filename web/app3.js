@@ -66,7 +66,7 @@ function renderSwitches(pg) {
   $('#bkShow').onclick = () => { selectIds(picked().map(s => s.id), false); go('topology'); };
   syncBar();
   $('#swFilter').oninput = e => { ui.filter = e.target.value; renderSwitches(pg); const f = $('#swFilter'); f.focus(); f.setSelectionRange(f.value.length, f.value.length); };
-  $$('[data-f]', pg).forEach(inp => inp.onchange = () => { const s = swById(inp.dataset.id); s[inp.dataset.f] = inp.value.trim(); if (inp.dataset.f === 'ip' || inp.dataset.f === 'vendor') { if (s.stub && s.ip) { /* keep stub until collected */ } } save(); renderSites(); });
+  $$('[data-f]', pg).forEach(inp => inp.onchange = () => { const s = swById(inp.dataset.id); if (inp.dataset.f === 'ip') { if (!setIpByHand(s, inp.value)) { inp.value = s.ip || ''; return; } } else s[inp.dataset.f] = inp.value.trim(); if (inp.dataset.f === 'ip' || inp.dataset.f === 'vendor') { if (s.stub && s.ip) { /* keep stub until collected */ } } save(); renderSites(); });
   $$('[data-del]', pg).forEach(a => a.onclick = e => { e.preventDefault(); deleteSwitch(a.dataset.del).then(() => {}); });
   $$('[data-login]', pg).forEach(a => a.onclick = e => { e.preventDefault(); loginDialog(swById(a.dataset.login), () => renderSwitches(pg)); });
   $('#bulkAdd').onclick = () => modal({ title: 'Paste switches', width: 640, body: `<p class="muted" style="margin-top:0">One per line: <code>hostname, ip, vendor</code> (vendor: cisco, aruba, arubacx, fortinet). Columns may also be separated by tabs or semicolons – pasting from Excel works.</p><textarea id="bulkTa" rows="12" placeholder="SW-CORE-01, 10.10.0.1, arubacx&#10;SW-ACC-01, 10.10.0.11, aruba"></textarea>`,

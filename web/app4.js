@@ -180,7 +180,7 @@ function renderCollect(pg) {
       ${running && JOB.snap.siteId !== s.id ? `<div class="ins warn" style="margin-top:10px"><div class="tt">A ${JOB.snap.type === 'scan' ? 'scan' : 'collection'} is running for “${esc(P.sites.find(x => x.id === JOB.snap.siteId)?.name || 'another site')}”</div><div class="dd">One job runs at a time. Collect here when it has finished (or cancel it on that site's Collect page).</div></div>` : ''}
       <div id="cProg" style="margin:10px 0 0"></div>
       <div class="tbl-wrap" style="margin-top:10px;max-height:420px"><table class="t"><thead><tr><th style="width:28px"><input type="checkbox" id="cAll"></th><th>Hostname</th><th>IP</th><th>Vendor</th><th>Login</th><th>Last collected</th><th>Status</th></tr></thead>
-      <tbody>${sws.map(x => `<tr><td><input type="checkbox" data-csel="${x.id}" ${ui.collectSel[x.id] !== false ? 'checked' : ''}></td><td>${swLink(x)}${x.stub ? ' <span class="badge">LLDP discovered</span>' : ''}</td><td class="mono">${esc(x.ip)}</td><td>${x.kind && x.kind !== 'switch' ? `<span class="badge">${esc(x.kind)}</span>` : esc(VENDORS[x.vendor] || 'auto-detect')}</td>
+      <tbody>${sws.map(x => `<tr><td><input type="checkbox" data-csel="${x.id}" ${ui.collectSel[x.id] !== false ? 'checked' : ''}></td><td>${swLink(x)}${x.stub ? ' <span class="badge">LLDP discovered</span>' : ''}</td><td><input type="text" class="mono" data-cip="${x.id}" value="${esc(x.ip)}" style="width:130px;padding:2px 6px" title="Change the IP to collect this switch on its new address – an IP you type is never replaced by scans or LLDP">${x.ipManual ? ' <span class="badge" title="Set by hand – kept">✎</span>' : ''}</td><td>${x.kind && x.kind !== 'switch' ? `<span class="badge">${esc(x.kind)}</span>` : esc(VENDORS[x.vendor] || 'auto-detect')}</td>
         <td><button class="btn sm ${credFor(x.ip) ? 'on' : ''}" data-clogin="${x.id}" title="Own login for this switch">${credFor(x.ip) ? 'own: ' + esc(credFor(x.ip).user) : 'default'}</button></td>
         <td>${esc((x.data?.collected || '').replace('T', ' ').slice(0, 16))}</td><td data-cst="${esc(x.ip)}"></td></tr>`).join('') || `<tr><td colspan="7" class="muted" style="padding:16px">No switches with an IP yet – scan a subnet above, add them on the Switches tab, or use the LLDP tab to add neighbours.</td></tr>`}
       </tbody></table></div>
@@ -213,6 +213,7 @@ function renderCollect(pg) {
   $$('input,textarea,select', pg).forEach(el => { if (['cUser', 'cPw', 'cEn', 'cComm', 'cPar', 'cLegacy', 'cTelnet', 'cTryUnknown', 'cNets', 'cSave', 'cSshClient'].includes(el.id)) el.onchange = keep; });
   if ($('#cForget')) $('#cForget').onclick = e => { e.preventDefault(); api('/api/creds', { key: siteLoginKey(s), remove: true }).then(x => { JOB.creds = x; renderMain(); }); };
   $$('[data-csel]', pg).forEach(c => c.onchange = () => { ui.collectSel[c.dataset.csel] = c.checked; });
+  $$('[data-cip]', pg).forEach(inp => inp.onchange = () => { const x = swById(inp.dataset.cip); if (!x) return; if (setIpByHand(x, inp.value)) { save(); toast(inp.value.trim() ? `${esc(x.hostname)} will be collected on ${esc(inp.value.trim())}.` : `${esc(x.hostname)}: IP cleared.`); renderMain(); } else inp.value = x.ip || ''; });
   $('#cAll').onchange = e => { $$('[data-csel]', pg).forEach(c => { c.checked = e.target.checked; ui.collectSel[c.dataset.csel] = c.checked; }); };
   bindGoto(pg);
   $('#cGo').onclick = () => { keep(); startCollect(siteSw().filter(x => x.ip && ui.collectSel[x.id] !== false)); };
@@ -331,7 +332,7 @@ function refreshLive(imported, done) {
   renderNav();
   if (ui.tab === 'topology') { if (imported || done) { drawTopo(); renderPanel(); } }
   else if (ui.tab === 'collect') { if (done) renderMain(); else updateCollectView(); }
-  else if (done && ['stp', 'lldp', 'insights'].includes(ui.tab)) renderMain();
+  else if (done && ['stp', 'l3', 'lldp', 'insights'].includes(ui.tab)) renderMain();
   renderSites();
 }
 function updateCollectView() {
