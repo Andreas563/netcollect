@@ -651,7 +651,7 @@ function panelSwitch(el, sw) {
       ${pingRow(sw)}${timeRows(sw)}
     </div>`, true);
   S.stp = I ? secHtml('stp', 'stp', `Spanning tree · ${esc(id)}`, isRoot ? '<span class="badge warn">ROOT</span>' : I.tcCount >= 1000 ? `<span class="badge ${I.tcCount >= 10000 ? 'crit' : 'warn'}">${fmtK(I.tcCount)} TC</span>` : '', `<div class="kv">
-        <div>Protocol</div><div>${esc(d.stp.protocol || '?')}${d.region?.region ? ` · region <b>${esc(d.region.region)}</b> rev ${esc(d.region.revision ?? '?')}` : ''}</div>
+        ${(() => { const md = stpModeDetails(sw), sm = stpModeSummary(); return `<div>Mode</div><div><span class="badge" style="border-color:${STP_MODES[md.mode]?.c};color:${STP_MODES[md.mode]?.c}">${esc(md.mode === '?' ? 'unknown' : md.mode)}</span>${sm.mixed && md.mode !== sm.main ? ` <span class="badge warn" title="Most switches in this site run ${esc(sm.main)}">differs from the site (${esc(sm.main)})</span>` : ''}<div class="muted" style="font-size:11.5px">${esc(md.info)}</div></div>` + md.rows.map(([k, v]) => `<div>${esc(k)}</div><div>${esc(v)}</div>`).join(''); })()}
         <div>Bridge</div><div class="mono">${I.bridgePrio ?? '?'} / ${esc(I.bridgeMac || '?')}</div>
         <div>Root</div><div class="mono">${I.rootPrio ?? '?'} / ${esc(I.rootMac || '?')}<br><span style="font-family:var(--sans)">${isRoot ? '<b>this switch</b>' : R.sw && R.mac === I.rootMac ? esc(R.sw.hostname) : '<span class="muted">not in inventory</span>'}</span></div>
         <div>Root port</div><div>${I.rootPort ? `<span class="mono">${esc(I.rootPort)}</span>${up?.name ? ` → <a href="#" data-goto="${up.sw?.id || ''}">${esc(up.name)}</a> <span class="mono">${esc(up.rport || '')}</span>` : ''}` : isRoot ? '–' : '?'}</div>

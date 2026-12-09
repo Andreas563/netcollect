@@ -96,6 +96,7 @@ function stpColour(M, S) {
   if (M.coreIds.has(S.id) && !inst(S, M.id)) return 'var(--text)';
   const mode = ui.stpMode || 'ident';
   if (!S.data || S.stub) return STPV_GREY;
+  if (mode === 'mode') return STP_MODES[stpModeOf(S).mode]?.c || STPV_GREY;
   if (mode === 'ident') { const i = M.identKeys.indexOf(M.ident[S.id].key); return i >= 0 && i < STPV_PAL.length ? STPV_PAL[i] : STPV_SINGLE; }
   if (mode === 'region') { const i = M.regionOf[S.id]; return i != null && M.regions[i].length > 1 && i < STPV_PAL.length ? STPV_PAL[i] : STPV_SINGLE; }
   const tc = inst(S, M.id)?.tcCount; return tc == null ? STPV_GREY : tc < 100 ? '#3A454F' : tc < 10000 ? '#C99B2A' : tc < 50000 ? '#D9752E' : '#E5574B';
@@ -104,6 +105,7 @@ function stpLegend(M) {
   const mode = ui.stpMode || 'ident'; const sw = c => `style="--sw:${c}"`; let it = [];
   if (mode === 'ident') it = M.identKeys.slice(0, STPV_PAL.length).map((k, i) => `<span><i ${sw(STPV_PAL[i])}></i>${esc(M.sws.find(s => M.ident[s.id].key === k) ? M.ident[M.sws.find(s => M.ident[s.id].key === k).id].label : k)} (${M.cnt[k]})</span>`).concat(M.identKeys.length > STPV_PAL.length ? [`<span><i ${sw(STPV_SINGLE)}></i>Other settings</span>`] : []);
   if (mode === 'region') { it = M.regions.slice(0, STPV_PAL.length).filter(m => m.length > 1).map((m, i) => `<span><i ${sw(STPV_PAL[i])}></i>Region under ${esc(stpShort(M.regTop(m)))} (${m.length})</span>`); it.push(`<span><i ${sw(STPV_SINGLE)}></i>Single-switch region</span>`); }
+  if (mode === 'mode') { const sm = stpModeSummary(M.sws); it = sm.modes.map(k => `<span><i ${sw(STP_MODES[k].c)}></i>${esc(k)} (${sm.by[k].length})</span>`); }
   if (mode === 'tc') it = [['#3A454F', '< 100'], ['#C99B2A', '100 – 10k'], ['#D9752E', '10k – 50k'], ['#E5574B', '> 50k']].map(([c, t]) => `<span><i ${sw(c)}></i>${t} TCs (since boot)</span>`);
   it.push(`<span><i ${sw('var(--text)')}></i>Core</span>`, `<span><i class="nc" ${sw(STPV_GREY)}></i>Not collected (dashed)</span>`,
     `<span><b class="ln"></b>10G+</span>`, `<span><b class="ln thin"></b>1G</span>`, `<span><b class="ln blk"></b>Blocked (STP)</span>`);
@@ -203,6 +205,7 @@ function stpInspector(M, i) {
     ${ins.length ? `<div><h3>Findings</h3><ul class="notes">${ins.slice(0, 8).map(x => `<li>${esc(insTitle(x, S))}</li>`).join('')}</ul></div>` : ''}
     <dl>
       ${S.model || S.data?.model ? `<dt>Model</dt><dd>${esc(modelName(S) || S.model || S.data.model)}${S.data?.version ? ' · ' + esc(S.data.version) : ''}</dd>` : ''}
+      ${(() => { const md = stpModeDetails(S); return `<dt>STP mode</dt><dd><span class="pill" style="--sw:${STP_MODES[md.mode]?.c}">${esc(md.mode === '?' ? 'unknown' : md.mode)}</span> <span class="st" title="${esc(md.how)}">ⓘ</span></dd>` + md.rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join(''); })()}
       <dt>MST config</dt><dd>${esc(id.label)}</dd>
       ${I ? `<dt>Region root</dt><dd>${regRoot ? esc(stpShort(regRoot)) + (regRoot === S ? ' (itself)' : '') : esc(I.regionalRootMac || '–')}</dd>
       <dt>Uplink (root port)</dt><dd>${esc(I.rootPort || (M.R.sw?.id === S.id ? 'none – root bridge' : '–'))}${par ? ` → <a data-stpgo="${par.id}">${esc(stpShort(par))}</a>` : ''}</dd>
@@ -223,7 +226,9 @@ function renderStpView(box) {
   const live = M.sws.filter(S => S.data && !S.stub).length, nc = M.sws.length - live;
   const regs = M.regions.length;
   const when = M.sws.map(S => S.data?.collected || '').filter(Boolean).sort().pop() || '';
+  const SM = stpModeSummary(M.sws);
   const facts = [
+    [SM.modes.length ? SM.modes.map(k => SM.modes.length > 1 ? `${k} ${SM.by[k].length}` : k).join(' · ') : '–', SM.mixed ? 'STP modes – mixed!' : 'STP mode', SM.mixed || !!SM.by.off || !!SM.by.STP],
     [M.R.sw ? `${stpShort(M.R.sw)} · prio ${M.R.prio ?? '?'}` : M.R.mac || '–', M.R.sw ? 'CIST root' : 'root bridge (not collected)'],
     [`${live}${nc ? ' + ' + nc : ''}`, nc ? 'switches (collected + not collected)' : 'switches collected'],
     [String(blk.length), 'blocking ports'],
@@ -236,7 +241,7 @@ function renderStpView(box) {
       <p class="sub">Live STP state${when ? ' collected ' + esc(when.replace('T', ' ').slice(0, 16)) : ''} · instance ${esc(M.id)} · every switch drawn under its STP root port</p></div>
       <div class="facts">${facts.map(([b, s, a]) => `<div class="fact${a ? ' alert' : ''}"><b>${esc(b)}</b><span>${esc(s)}</span></div>`).join('')}</div></div>
     <div class="sv-tools">
-      <div><span class="lbl">Colour by</span>${seg('stpmode', [['ident', 'MST settings'], ['region', 'Effective region'], ['tc', 'Topology changes']], ui.stpMode)}</div>
+      <div><span class="lbl">Colour by</span>${seg('stpmode', [['mode', 'STP mode'], ['ident', 'MST settings'], ['region', 'Effective region'], ['tc', 'Topology changes']], ui.stpMode)}</div>
       ${M.rings.length ? `<div><span class="lbl">Highlight</span>${M.rings.map(r => `<button class="btn sm ring" data-stpring="${r.n}" aria-pressed="${ui.stpRing === r.n}" title="Loop blocked at ${esc(stpShort(r.k.blkSw || r.k.A))} port ${esc(r.k.blkPort)}">Ring ${r.n} · ${esc(stpShort(r.k.blkSw || r.k.A))}</button>`).join(' ')}</div>` : ''}
       <div><span class="lbl">View</span>${seg('stpzoom', [['fit', 'Fit width'], ['100', '100%']], ui.stpZoom)}</div>
       <label><span class="lbl">Find</span><input id="stpQ" type="search" placeholder="name, number, IP…" autocomplete="off"></label>
@@ -246,6 +251,7 @@ function renderStpView(box) {
       <aside class="sv-panel" id="stpPanel" aria-live="polite"></aside>
     </div>
     <p class="sv-foot">Grey dashed boxes: switches seen via LLDP but not collected. Port pairs next to the core show <i>switch port ↔ core port</i>. Colours: MST settings = region name, revision and instance mapping as configured; Effective region = switches that are connected and share the same settings.</p>
+    <div id="stpModes">${stpModesHtml(SM)}</div>
     <div id="stpTc"></div>
   </div>`;
   const panel = $('#stpPanel', box), svg = $('#stpSvg', box), diag = $('#stpDiag', box);
@@ -403,4 +409,85 @@ function renderTcSection(box, M, hl) {
     setTimeout(() => $$('[data-copy]').forEach(b => b.onclick = () => { navigator.clipboard?.writeText($('#' + b.dataset.copy).textContent); toast('Copied.'); }), 30);
   };
   return A;
+}
+
+/* ---------- spanning-tree mode per device ----------
+   MSTP (802.1s), RSTP (802.1w), STP (802.1D / STP-compatible), PVST+ and Rapid-PVST+ (one tree per VLAN) behave
+   differently and only interoperate through boundaries, so the mode is shown everywhere and mixed modes are flagged. */
+const STP_MODES = {
+  'MSTP': { c: '#6C9BE0', d: 'Multiple Spanning Tree (802.1s): VLANs mapped to a few instances; switches with the same region name, revision and VLAN mapping form one region, everything else is a boundary that runs the CIST (RSTP-like).' },
+  'RSTP': { c: '#4CC39C', d: 'Rapid Spanning Tree (802.1w): one tree for all VLANs, fast convergence. To an MSTP switch it is its own region (boundary on the CIST).' },
+  'Rapid-PVST+': { c: '#E3A63B', d: 'Rapid per-VLAN spanning tree: one RSTP tree per VLAN, so every VLAN can have its own root and blocked ports. Talks to MSTP only through PVST simulation on the boundary (VLAN 1 / CIST must agree).' },
+  'PVST+': { c: '#D9752E', d: 'Per-VLAN spanning tree with classic 802.1D timers: one tree per VLAN and 30–50 s convergence after a change.' },
+  'STP': { c: '#E5574B', d: 'Classic 802.1D (or STP-compatible mode): 30–50 s convergence after every change, and it slows down RSTP/MSTP neighbours on the same links.' },
+  'off': { c: '#9AA4AE', d: 'Spanning tree is switched off: nothing prevents a loop on this switch.' },
+  '?': { c: '#6C7782', d: 'The mode could not be read from the collected output.' },
+};
+function stpModeOf(S) {
+  const d = S?.data; if (!d || S.stub) return { mode: '?', how: 'not collected' };
+  const v = S.vendor || d.vendor || '', p = String(d.stp?.protocol || '').toLowerCase(), cm = String(d.stpMode || '').toLowerCase(), fv = String(d.stpForce || '').toLowerCase();
+  if (d.stp?.enabled === false || (d.stpCfgOn === false && d.stp?.enabled !== true)) return { mode: 'off', how: 'spanning tree disabled' };
+  const ids = Object.keys(d.stp?.instances || {});
+  let mode = '', how = '';
+  if (v === 'cisco' && p) { mode = /mst/.test(p) ? 'MSTP' : /rstp|rapid/.test(p) ? 'Rapid-PVST+' : /ieee|pvst/.test(p) ? 'PVST+' : ''; how = 'show spanning-tree: protocol ' + p; }
+  if (!mode && p) { mode = /rapid-?pvst|rpvst/.test(p) ? 'Rapid-PVST+' : /pvst/.test(p) ? 'PVST+' : /mstp|mst\b|multiple/.test(p) ? 'MSTP' : /rstp/.test(p) ? 'RSTP' : /stp-compat|^stp|ieee|802\.1d/.test(p) ? 'STP' : ''; how = 'show spanning-tree: ' + p; }
+  if (!mode && cm) { mode = /mst/.test(cm) ? 'MSTP' : /rapid-?pvst|rpvst/.test(cm) ? 'Rapid-PVST+' : /pvst/.test(cm) ? 'PVST+' : /rstp/.test(cm) ? 'RSTP' : ''; how = 'configuration: spanning-tree mode ' + cm; }
+  // ProVision: force-version narrows MSTP down
+  if ((mode === 'MSTP' || (!mode && v === 'aruba')) && fv) { if (/rstp/.test(fv)) { mode = 'RSTP'; how = 'force-version ' + fv; } else if (/stp-compat/.test(fv)) { mode = 'STP'; how = 'force-version ' + fv; } }
+  if (!mode && ids.some(i => /^VLAN/.test(i))) { mode = 'Rapid-PVST+'; how = 'per-VLAN instances in the output'; }
+  if (!mode && v === 'fortinet' && ids.length) { mode = 'MSTP'; how = 'FortiSwitch runs MSTP'; }
+  if (!mode && ids.length) { mode = 'MSTP'; how = 'MST instances in the output'; }
+  return { mode: mode || '?', how: how || 'no spanning-tree output' };
+}
+/** modes in this site, and the cables where two different modes meet */
+function stpModeSummary(sws = siteSw().filter(s => s.kind !== 'ap' && (!s.kind || s.kind === 'switch'))) {
+  const by = {}, of = {};
+  for (const S of sws) { const m = stpModeOf(S); of[S.id] = m; if (m.mode !== '?') (by[m.mode] ||= []).push(S); }
+  const ids = new Set(sws.map(s => s.id)), seen = new Set(), edges = [];
+  for (const l of siteLinks()) {
+    if (!ids.has(l.a.sw) || !ids.has(l.b.sw)) continue;
+    const a = of[l.a.sw]?.mode, b = of[l.b.sw]?.mode; if (!a || !b || a === '?' || b === '?' || a === b) continue;
+    const k = [l.a.sw, l.b.sw].sort().join('|'); if (seen.has(k)) continue; seen.add(k);
+    edges.push({ l, A: swById(l.a.sw), B: swById(l.b.sw), a, b });
+  }
+  const modes = Object.keys(by).sort((x, y) => by[y].length - by[x].length);
+  return { by, of, modes, mixed: modes.filter(m => m !== 'off').length > 1, edges, main: modes.find(m => m !== 'off') || '' };
+}
+function fixStpMode(vendor, mode) {
+  const m = { 'MSTP': { arubacx: 'spanning-tree mode mstp', aruba: 'spanning-tree mode mstp\nspanning-tree force-version mstp-operation', cisco: 'spanning-tree mode mst' },
+    'RSTP': { aruba: 'spanning-tree force-version rstp-operation' },
+    'Rapid-PVST+': { arubacx: 'spanning-tree mode rpvst', aruba: 'spanning-tree mode rapid-pvst', cisco: 'spanning-tree mode rapid-pvst' },
+    'PVST+': { cisco: 'spanning-tree mode pvst' } }[mode]?.[vendor];
+  if (!m) return '';
+  return (vendor === 'aruba' ? 'configure\n' : 'configure terminal\n') + m + (vendor === 'aruba' ? '\nexit' : '\nend');
+}
+/** what matters for this switch in its mode (device inspector / panel) */
+function stpModeDetails(S) {
+  const m = stpModeOf(S), d = S.data || {}, ids = Object.keys(d.stp?.instances || {}), out = [];
+  if (m.mode === 'MSTP') {
+    const r = d.region || {}, msti = Object.entries(r.instances || {});
+    out.push(['Region', `${r.region || '(no name)'} · revision ${r.revision ?? '?'}`]);
+    out.push(['Instances', msti.length ? msti.map(([k, v]) => `${k}: VLAN ${v}`).join(', ') : 'only the CIST (MST0)']);
+    const I = d.stp?.instances?.MST0; const bnd = I ? Object.values(I.ports).filter(p => p.bound || /boundary|bound|pvst|stp\b/i.test(p.type || '')).map(p => p.port) : [];
+    if (I?.regionalRootMac) out.push(['Regional root', I.regionalRootMac]);
+    if (bnd.length) out.push(['Boundary ports', bnd.join(', ')]);
+  } else if (m.mode === 'Rapid-PVST+' || m.mode === 'PVST+') {
+    const vl = ids.filter(i => /^VLAN/.test(i));
+    const rootIn = vl.filter(i => d.stp.instances[i].isRoot);
+    out.push(['VLAN trees', `${vl.length} VLAN${vl.length === 1 ? '' : 's'}${vl.length ? ': ' + vl.slice(0, 12).map(i => i.replace('VLAN', '')).join(', ') + (vl.length > 12 ? ' …' : '') : ''}`]);
+    out.push(['Root for', rootIn.length ? rootIn.map(i => i.replace('VLAN', 'VLAN ')).slice(0, 12).join(', ') + (rootIn.length > 12 ? ' …' : '') : 'no VLAN']);
+  } else if (m.mode === 'RSTP') out.push(['Tree', 'one tree for all VLANs']);
+  else if (m.mode === 'STP') out.push(['Convergence', '30–50 s after a change (802.1D timers)']);
+  return { ...m, info: STP_MODES[m.mode]?.d || '', rows: out };
+}
+
+function stpModesHtml(SM) {
+  if (!SM.modes.length) return '';
+  const rows = SM.modes.map(k => `<tr><td><span class="pill" style="--sw:${STP_MODES[k].c}">${esc(k)}</span></td><td class="mono">${SM.by[k].length}</td><td style="white-space:normal;font-size:12px">${esc(STP_MODES[k].d)}</td>
+    <td style="white-space:normal">${SM.by[k].slice(0, 30).map(s => swLink(s)).join(', ')}${SM.by[k].length > 30 ? ` … +${SM.by[k].length - 30}` : ''}</td></tr>`).join('');
+  return `<h2 style="margin:22px 0 4px">Spanning-tree mode</h2>
+    <p class="lead">${SM.mixed ? `<b style="color:var(--amber)">This site runs more than one spanning-tree mode.</b> Different modes only work together through boundaries: an MSTP region sees an RSTP or PVST switch as a separate region and only the CIST (VLAN 1 for PVST) is shared, so per-VLAN roots, blocked ports and convergence times can differ from what you expect. Unless it is planned, run one mode on every switch. Per-VLAN switches (PVST) show their trees under the VLAN instances – pick one with “STP instance” at the top right; MSTP/RSTP switches are under MST0 (CIST).` : `Every collected switch runs <b>${esc(SM.main)}</b>.`}</p>
+    <div class="tbl-wrap"><table class="t"><thead><tr><th>Mode</th><th>Switches</th><th>How it behaves</th><th>Which</th></tr></thead><tbody>${rows}</tbody></table></div>
+    ${SM.edges.length ? `<h3 class="tch">Cables where two modes meet (${SM.edges.length})</h3><div class="tbl-wrap"><table class="t"><thead><tr><th>Switch</th><th>Port</th><th>Mode</th><th></th><th>Switch</th><th>Port</th><th>Mode</th></tr></thead><tbody>
+      ${SM.edges.slice(0, 60).map(e => `<tr><td>${swLink(e.A)}</td><td class="mono">${esc(e.l.a.port || '')}</td><td>${esc(e.a)}</td><td>↔</td><td>${swLink(e.B)}</td><td class="mono">${esc(e.l.b.port || '')}</td><td>${esc(e.b)}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
 }

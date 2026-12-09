@@ -616,6 +616,19 @@ function analyze(sid = site().id, id = curInst()) {
       add('warn', 'Topology-change trail', concl, { list: path.filter(p => p.port).map(p => `${p.sw.hostname}: ${p.how} ${p.port}${p.n != null ? ` (${fmtN(p.n)} TCN-Rx)` : ''}${p.next ? '  →  ' + p.next.hostname : ''}`).join('\n'), who: path.map(p => p.sw.id) });
     }
   }
+  // spanning-tree modes
+  { const SM = stpModeSummary();
+    if (SM.mixed) {
+      const minority = SM.modes.filter(m => m !== SM.main && m !== 'off').flatMap(m => SM.by[m]);
+      add('warn', `Different spanning-tree modes in this site: ${SM.modes.filter(m => m !== 'off').map(m => `${m} ${SM.by[m].length}`).join(', ')}`,
+        `Most switches run ${SM.main}. The others only work with them through boundaries (MSTP ↔ RSTP/PVST share only the CIST / VLAN 1), so roots, blocked ports and convergence can differ per VLAN. ${SM.edges.length} cable(s) connect switches with different modes – see the Spanning-Tree page. Change the odd ones to ${SM.main} unless it is planned (in a maintenance window – the switch restarts spanning tree).`,
+        { who: minority.map(x => x.id), list: SM.modes.filter(m => m !== 'off').map(m => `${m.padEnd(12)} ${SM.by[m].map(x => x.hostname).join(', ')}`).join('\n'),
+          fix: [...new Set(minority.map(x => x.vendor))].map(v => fixStpMode(v, SM.main) ? `! ${VENDORS[v] || v}: ${minority.filter(x => x.vendor === v).map(x => x.hostname).join(', ')}\n${fixStpMode(v, SM.main)}` : '').filter(Boolean).join('\n\n') });
+    }
+    for (const x of SM.by.off || []) add('crit', `${x.hostname}: spanning tree is switched off`, 'Nothing prevents a loop on this switch. A single wrong patch cable can take down the network.', { who: [x.id], fix: { arubacx: 'configure terminal\nspanning-tree\nend', aruba: 'configure\nspanning-tree\nexit', cisco: 'configure terminal\nspanning-tree mode ' + (SM.main === 'MSTP' ? 'mst' : 'rapid-pvst') + '\nend' }[x.vendor] || '' });
+    const slow = [...(SM.by.STP || []), ...(SM.by['PVST+'] || [])];
+    if (slow.length) add('warn', `${slow.length} switch(es) run classic 802.1D timers (${[...new Set(slow.map(x => stpModeOf(x).mode))].join(', ')})`, 'Classic STP / PVST+ needs 30–50 s to converge after a change and slows down its rapid neighbours on the same links. Use MSTP or Rapid-PVST+.', { who: slow.map(x => x.id), list: slow.map(x => x.hostname).join('\n') });
+  }
   // collected over telnet (SSH failed): the login crosses the network unencrypted
   const viaTelnet = siteSw().filter(x => x.data?.via === 'telnet');
   for (const x of viaTelnet) add('warn', `${x.hostname}: collected with telnet – SSH did not work`,

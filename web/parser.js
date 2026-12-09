@@ -104,6 +104,9 @@ const Parser = (() => {
       if ((m = t.match(/^type\s+(j[a-z]\d{3,4}a)\b/i))) r.model ||= m[1].toUpperCase();
       if ((m = t.match(/^(?:snmp-server (?:system-)?location|snmp-server location)\s+"?([^"]+)"?/i))) r.location = m[1];
       if ((m = t.match(/^spanning-tree mode\s+(\S+)/i))) r.stp.mode = m[1];
+      if ((m = t.match(/^spanning-tree force-version\s+(\S+)/i))) r.stp.forceVersion = m[1];
+      if (/^no spanning-tree\s*$/i.test(t)) r.stp.disabledCfg = true;
+      if (/^spanning-tree\s*$/i.test(t)) r.stp.enabledCfg = true;
       if ((m = t.match(/^spanning-tree (?:config-name|mst config-name)\s+"?([^"]+)"?/i))) r.stp.region = m[1];
       if ((m = t.match(/^spanning-tree (?:config-revision|mst config-revision)\s+(\d+)/i))) r.stp.revision = m[1];
       if ((m = t.match(/^spanning-tree priority\s+(\d+)/i))) r.stp.prioCfg = +m[1];
@@ -792,7 +795,7 @@ const Parser = (() => {
     const prompts = secs.map(s => s.prompt).filter(Boolean);
     const runSec = pick(secs, /^(show (run|running-config|full-configuration)|show$|show configuration)/).pop();
     const cfg = runSec ? parseConfig(runSec.lines, vendor) : null;
-    if (cfg) { out.ports = cfg.ports; out.model = cfg.model; out.version = cfg.version; out.location = cfg.location; Object.assign(out.region, { region: cfg.stp.region, revision: cfg.stp.revision }); out.stpMode = cfg.stp.mode || ''; out.prioCfg = cfg.stp.prioCfg; }
+    if (cfg) { out.ports = cfg.ports; out.model = cfg.model; out.version = cfg.version; out.location = cfg.location; Object.assign(out.region, { region: cfg.stp.region, revision: cfg.stp.revision }); out.stpMode = cfg.stp.mode || ''; out.stpForce = cfg.stp.forceVersion || ''; out.stpCfgOn = cfg.stp.enabledCfg ? true : cfg.stp.disabledCfg ? false : null; out.prioCfg = cfg.stp.prioCfg; }
     for (const s of pick(secs, /^(show (version|system)|get system status)/)) {
       const sys = parseSystem(s.lines);
       for (const k of Object.keys(sys)) if (sys[k] != null && sys[k] !== '' && !out[k]) out[k] = sys[k];
