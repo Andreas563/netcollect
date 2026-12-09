@@ -162,26 +162,33 @@ function swMacs(sw) {
   if (sw.mac) m.add(normMac(sw.mac));
   return m;
 }
+/** the device an LLDP/CDP neighbour entry points to - by MAC and interfaces only, never by name or IP (names and
+   management IPs can be wrong or reused):
+   1. the chassis MAC is one of the device's MACs (base MAC, STP bridge MAC, MAC learned for it)
+   2. the cable seen from the other end: the device's own LLDP has an entry with our MAC (or, without MACs, our
+      interface names) where its local port is the neighbour port here and its remote port is our local port
+   3. a device that was created from this same LLDP chassis id earlier (LLDP-discovered, not collected) */
 function findSwitchFor(sid, n, exceptId) {
-  const raw = n.sysName || '', trunc = /\.\.\.$/.test(raw);           // ProVision cuts long names: "SW-ACC-085-..."
-  const nm = shortName(raw.replace(/\.\.\.$/, '')), mac = n.chassisMac || normMac(n.chassis), ip = n.mgmt;
+  const mac = n.chassisMac || normMac(n.chassis);
   const list = siteSw(sid).filter(s => s.id !== exceptId);
-  const sn = s => shortName(String(s.hostname).replace(/\.\.\.$/, ''));
-  // 1. the name, 2. the cable seen from the other end (its LLDP names us, with the same local and remote interface),
-  // 3. the chassis MAC. An IP from LLDP can be wrong (shared / old / other VRF), so it only finds a device that has no
-  // collected data of its own and only when the neighbour sends no name at all.
   const me = exceptId ? swById(exceptId) : null, P2 = x => normPort(x || '');
-  const backRef = () => me && n.local ? list.find(t => (t.data?.lldp || []).some(m => {
-    const mn = shortName(String(m.sysName || '').replace(/\.\.\.$/, '')); if (!mn) return false;
-    const nameOk = /\.\.\.$/.test(m.sysName || '') ? sn(me).startsWith(mn) : sn(me) === mn;
+  const myMacs = me ? swMacs(me) : new Set();
+  const portsCross = m => {
     const theirLocal = P2(m.local), ourLocal = P2(n.local);
-    return nameOk && (theirLocal === P2(n.portId) || theirLocal === P2(n.portDesc)) && (P2(m.portId) === ourLocal || P2(m.portDesc) === ourLocal);
-  })) : null;
-  return (nm && list.find(s => trunc ? sn(s).startsWith(nm) : sn(s) === nm)) ||
-    (nm && !trunc && list.find(s => /\.\.\.$/.test(s.hostname) && nm.startsWith(sn(s)))) ||
-    backRef() ||
-    (mac && list.find(s => swMacs(s).has(mac))) ||
-    (!nm && ip && list.find(s => s.ip === ip && !s.data)) || null;
+    return !!theirLocal && !!ourLocal && (theirLocal === P2(n.portId) || theirLocal === P2(n.portDesc)) && (P2(m.portId) === ourLocal || P2(m.portDesc) === ourLocal);
+  };
+  const byMac = mac && list.find(s => swMacs(s).has(mac));
+  if (byMac) return byMac;
+  if (me && n.local) {
+    const withMac = list.find(t => (t.data?.lldp || []).some(m => { const mm = m.chassisMac || normMac(m.chassis); return mm && myMacs.has(mm) && portsCross(m); }));
+    if (withMac) return withMac;
+    if (!mac) {   // the neighbour sends no MAC: the interfaces alone, when exactly one device fits
+      const c = list.filter(t => (t.data?.lldp || []).some(portsCross));
+      if (c.length === 1) return c[0];
+    }
+  }
+  const cid = String(n.chassis || '').trim().toLowerCase();
+  return (cid && list.find(s => !s.data && s.lldpChassis === cid)) || null;
 }
 function looksLikeSwitchNeighbor(sw, n) {
   if (n.isSwitch) return true;
@@ -328,7 +335,7 @@ function createDevice(sid, n, near, kind) {
     pos = { x: Math.round(near.x + ((k % cols) - (cols - 1) / 2) * 62), y: Math.round(near.y + 130 + Math.floor(k / cols) * 58) };
   } else pos = freeSpot(sid, (near?.x || 0), (near?.y || 0) + (kind === 'ap' ? 170 : -170));
   const mv = macVendor(n.chassisMac || n.chassis);
-  const d = { id: uid(), siteId: sid, hostname: n.sysName || (mv && !mv.random ? mv.name + ' ' : '') + (n.chassis || ip), ip, vendor: ouiToVendor(mv), model: (n.platform || '').split(',')[0].slice(0, 60), role: 'other', kind, auto: true,
+  const d = { id: uid(), siteId: sid, lldpChassis: String(n.chassis || '').trim().toLowerCase(), hostname: n.sysName || (mv && !mv.random ? mv.name + ' ' : '') + (n.chassis || ip), ip, vendor: ouiToVendor(mv), model: (n.platform || '').split(',')[0].slice(0, 60), role: 'other', kind, auto: true,
     mac: n.chassisMac || '', x: pos.x, y: pos.y, notes: kind === 'ap' ? `on ${near?.hostname || ''} port ${n.local}` : (kind === 'firewall' ? 'Firewall' : 'Router') + ' seen via LLDP from ' + (near?.hostname || '') };
   P.switches.push(d);
   if (FS_IDX && FS_IDX.sid === sid) fsAdd(FS_IDX, d);
@@ -366,7 +373,7 @@ function createStub(sid, n, near) {
   const pos = freeSpot(sid, (near?.x || 0), (near?.y || 0) + 170);
   const mv = macVendor(n.chassisMac || n.chassis);
   const s = { id: uid(), siteId: sid, hostname: n.sysName || (mv && !mv.random ? mv.name + ' ' : '') + (n.chassis || ''), ip: n.mgmt || '', vendor: ouiToVendor(mv), model: '', role: 'other', stub: true,
-    mac: n.chassisMac || '', x: pos.x, y: pos.y, notes: 'Seen via LLDP from ' + (near?.hostname || '') };
+    mac: n.chassisMac || '', lldpChassis: String(n.chassis || '').trim().toLowerCase(), x: pos.x, y: pos.y, notes: 'Seen via LLDP from ' + (near?.hostname || '') };
   P.switches.push(s);
   return s;
 }
