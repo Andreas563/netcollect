@@ -57,6 +57,15 @@ function sameDevice(a, b) {
   // a manual / scanned entry and the collected device it was collected from
   const placeholder = (p, c) => !p.data && c.data && p.ip && (p.ip === c.ip || p.ip === c.data.target);
   if (placeholder(a, b) || placeholder(b, a)) return true;
+  // an LLDP-discovered / scanned entry and a collected switch: the entry's MAC is one of the switch's MACs,
+  // or an LLDP-discovered entry carries exactly the switch's name
+  const entryOf = (p, c) => !p.data && c.data && ((p.mac && swMacs(c).has(normMac(p.mac))) || (p.stub && shortName(p.hostname) && shortName(p.hostname) === shortName(c.hostname)));
+  if (entryOf(a, b) || entryOf(b, a)) return true;
+  // both collected: the same STP bridge MAC is the same switch, whatever the name or IP
+  if (a.data && b.data) {
+    const ba = new Set(Object.values(a.data.stp?.instances || {}).map(i => i.bridgeMac).filter(Boolean));
+    if (Object.values(b.data.stp?.instances || {}).some(i => i.bridgeMac && ba.has(i.bridgeMac))) return true;
+  }
   // both collected, no serial or base MAC known: same name and same IP or same STP bridge MAC
   if (a.data && b.data && shortName(a.hostname) && shortName(a.hostname) === shortName(b.hostname)) {
     if (a.ip && a.ip === b.ip) return true;

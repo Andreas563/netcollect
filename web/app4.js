@@ -58,14 +58,14 @@ function showPendingRogue(tries = 0) {
   if (!PENDING.length) return;
   if ($('.modal-bg')) { if (tries < 30) setTimeout(() => showPendingRogue(tries + 1), 2000); return; }
   const list = PENDING.slice();
-  modal({ title: `Unknown switch${list.length > 1 ? 'es' : ''} found via LLDP`, width: 760, body: `<p style="margin-top:0">These switches answer LLDP with BPDUs but are <b>not in the subnets you scan</b> (or have no management address). They may be unmanaged, misconfigured or rogue. Accept to add them to the drawing – marked as unknown.</p>
-    ${APP ? `<p class="muted" style="font-size:12.5px">“Accept &amp; collect” logs in to the accepted switches with the same login as the last run (or their own saved login). Switches without a management IP are added but cannot be collected.</p>` : ''}
+  modal({ title: `${list.length} switch${list.length > 1 ? 'es' : ''} found via LLDP that the scan did not find`, width: 760, body: `<p style="margin-top:0">Your switches see these neighbours via LLDP, but they were not found by the subnet scan (or are not in the inventory). Collect them too, add them to the drawing without collecting, or ignore them.</p>
+    ${APP ? `<p class="muted" style="font-size:12.5px">“Collect selected” logs in with the site's login (or their own saved login). Switches without a management IP are added to the drawing but cannot be collected – set their IP first.</p>` : ''}
     <div class="tbl-wrap" style="max-height:360px"><table class="t"><thead><tr><th></th><th>Name / chassis</th><th>Mgmt IP</th><th>Seen from</th><th>Site</th></tr></thead><tbody>
     ${list.map((x, i) => `<tr><td><input type="checkbox" data-rg="${i}" checked></td><td>${esc(x.name)}${x.platform ? `<div class="muted" style="font-size:11.5px">${esc(x.platform)}</div>` : ''}</td><td class="mono">${esc(x.ip || 'unknown')}</td><td>${esc(x.from)} <span class="mono">${esc(x.port)}</span></td><td>${esc(P.sites.find(s => s.id === x.sid)?.name || '')}</td></tr>`).join('')}
     </tbody></table></div>`,
     buttons: [{ label: 'Ignore all', cls: 'danger', onClick: () => decideRogue(list, list.map(() => false), true) }, { label: 'Decide later', onClick: () => { for (const x of PENDING) ROGUE_LATER.add(x.sid + '|' + x.key); PENDING.length = 0; } },
-      { label: 'Accept selected', onClick: bg => decideRogue(list, list.map((_, i) => $(`[data-rg="${i}"]`, bg).checked), false) },
-      ...(APP ? [{ label: 'Accept & collect selected', cls: 'primary', onClick: bg => decideRogue(list, list.map((_, i) => $(`[data-rg="${i}"]`, bg).checked), false, true) }] : [])] });
+      { label: 'Add to drawing', onClick: bg => decideRogue(list, list.map((_, i) => $(`[data-rg="${i}"]`, bg).checked), false) },
+      ...(APP ? [{ label: 'Collect selected', cls: 'primary', onClick: bg => decideRogue(list, list.map((_, i) => $(`[data-rg="${i}"]`, bg).checked), false, true) }] : [])] });
 }
 function decideRogue(list, picks, ignoreRest, collect) {
   const touched = new Set();
@@ -229,7 +229,7 @@ function renderCollect(pg) {
 }
 function scanResultsHtml() {
   const r = JOB.scan;
-  return `<div class="card" style="margin-top:16px"><div class="row" style="justify-content:space-between"><h3 style="margin:0">Scan result · ${r.items.length} SSH host(s)</h3>
+  return `<div class="card" id="scanCard" style="margin-top:16px"><div class="row" style="justify-content:space-between"><h3 style="margin:0">Scan result · ${r.items.length} SSH host(s)${r.live ? ` <span class="muted" style="font-weight:400">– scanning ${r.done || 0}/${r.total || '…'} addresses, the list grows as hosts are found</span>` : ''}</h3>
     <div class="row"><button class="btn" id="srAdd">Add selected to site</button><button class="btn primary" id="srAddCollect">Add &amp; collect selected</button><button class="btn ghost" id="srClose">✕</button></div></div>
     <div class="tbl-wrap" style="margin-top:10px;max-height:360px"><table class="t"><thead><tr><th></th><th>IP</th><th>Name</th><th>Vendor</th><th>Identified by</th><th>SSH banner / sysDescr</th><th>In site</th></tr></thead><tbody>
     ${r.items.map((x, i) => { const known = siteSw().find(s => s.ip === x.ip); return `<tr><td><input type="checkbox" data-sr="${i}" ${x.checked ? 'checked' : ''}></td><td class="mono">${esc(x.ip)}</td><td>${esc(x.hostname || x.dns || '')}</td>
@@ -300,6 +300,22 @@ async function pollJob() {
   try { r = await api(`/api/job?id=${cur.id}&since=${JOB.outSeen}&logSince=${JOB.logSeen}`); }
   catch (e) { JOB.log.push('poll error: ' + e.message); setTimeout(pollJob, 2500); return; }
   JOB.snap = r; JOB.log.push(...r.log); JOB.logSeen = r.logCount;
+  // scan results grow live: during a scan, and during scan & collect (its scan runs as a second job)
+  const liveScan = async () => {
+    let sr = null;
+    if (cur.type === 'scan') sr = r;
+    else if (cur.scanId) { try { sr = await api(`/api/job?id=${cur.scanId}&since=999999&logSince=999999`); } catch (e) { } }
+    if (!sr) return;
+    JOB.scanSnap = sr;
+    const st = appSettings(), old = new Map((JOB.scan?.siteId === cur.siteId ? JOB.scan.items : []).map(x => [x.ip, x]));
+    JOB.scan = { siteId: cur.siteId, live: sr.state === 'running', done: sr.done, total: sr.total, items: (sr.items || []).map(x => old.get(x.ip) ? { ...x, checked: old.get(x.ip).checked, vendor: old.get(x.ip).vendor || x.vendor } : { ...x, checked: !!x.vendor || st.tryUnknown }) };
+    if (ui.tab === 'collect' && site().id === cur.siteId) {
+      const card = $('#scanCard'), html = scanResultsHtml();
+      if (card) { if (card.dataset.n !== String(JOB.scan.items.length) || JOB.scan.live) { const sc = card.querySelector('.tbl-wrap')?.scrollTop || 0; card.outerHTML = html; const c2 = $('#scanCard'); if (c2) { c2.dataset.n = JOB.scan.items.length; const tw = c2.querySelector('.tbl-wrap'); if (tw) tw.scrollTop = sc; bindScanResults(document); } } }
+      else if (JOB.scan.items.length) { const prog = $('#cProg'); const holder = prog?.closest('.card'); if (holder) { holder.insertAdjacentHTML('beforebegin', html); bindScanResults(document); } }
+    }
+  };
+  await liveScan();
   const st = P.sites.find(s => s.id === cur.siteId);
   if (st) {
     st.collectLog ||= []; st.collectLog.push(...r.log); if (st.collectLog.length > 4000) st.collectLog.splice(0, st.collectLog.length - 4000);
@@ -342,6 +358,7 @@ function finishJob(r) {
     const ok = (r.items || []).filter(i => i.status === 'done').length, bad = (r.items || []).length - ok;
     for (const sid of JOB.emptyBefore) if (siteSw(sid).some(s => s.data)) { const keep = P.activeSiteId; P.activeSiteId = sid; autoLayout(true); site()._fitted = false; P.activeSiteId = keep; }
     for (const s of P.sites) relink(s.id);
+    const dup = dedupeDevices(cur.siteId); if (dup) { relink(cur.siteId); setTimeout(() => toast(`${dup} duplicate device(s) merged (same serial number, MAC or bridge MAC).`), 1200); }
     save();
     toast(`Collection finished: ${ok} ok${bad ? `, ${bad} not ok – see the status column` : ''}.`, { action: 'Show topology', onAction: () => go('topology'), ms: 8000 });
     setTimeout(showPendingRogue, 600);
@@ -360,7 +377,10 @@ function updateCollectView() {
   if (prog && r.siteId === site().id) {
     const pct = r.total ? Math.round(100 * r.done / r.total) : 0;
     const counts = {}; for (const i of r.items || []) counts[i.status] = (counts[i.status] || 0) + 1;
-    prog.innerHTML = `<div style="display:flex;gap:10px;align-items:center"><div style="flex:1;height:8px;background:var(--panel3);border-radius:4px;overflow:hidden"><div style="height:100%;width:${pct}%;background:var(--accent);transition:width .3s"></div></div>
+    const ss = JOB.cur?.scanId && JOB.scanSnap ? JOB.scanSnap : null;
+    const scanBar = ss ? `<div style="display:flex;gap:10px;align-items:center;margin-bottom:6px"><div style="flex:1;height:6px;background:var(--panel3);border-radius:4px;overflow:hidden"><div style="height:100%;width:${ss.total ? Math.round(100 * ss.done / ss.total) : 0}%;background:var(--blue);transition:width .3s"></div></div>
+      <span class="muted" style="font-size:12px;white-space:nowrap">Scan ${esc(ss.state)} · ${ss.done}/${ss.total || '…'} addresses · ${(ss.items || []).length} found</span></div>` : '';
+    prog.innerHTML = scanBar + `<div style="display:flex;gap:10px;align-items:center"><div style="flex:1;height:8px;background:var(--panel3);border-radius:4px;overflow:hidden"><div style="height:100%;width:${pct}%;background:var(--accent);transition:width .3s"></div></div>
       <span class="muted" style="font-size:12px;white-space:nowrap">${r.type === 'scan' ? 'Scan' : 'Collect'} ${esc(r.state)} · ${r.done}/${r.total}${r.type === 'collect' ? ' · ' + Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(', ') : ''}</span></div>`;
   }
   paintCollectStatus();

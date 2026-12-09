@@ -254,6 +254,11 @@ function bindTopo() {
       const many = ui.multi.has(sw.id) && ui.multi.size > 1;
       if (!many) { ui.multi.clear(); ui.sel = { type: 'sw', id: sw.id }; drawTopo(); renderPanel(); }
       const grpItems = many ? [{ key: 'grp', label: `Group these ${ui.multi.size} devices…`, fn: () => groupDialog(multiList()) }] : [];
+      if (ui.multi.size === 2) grpItems.push({ key: 'merge', label: 'Merge these 2 devices (same switch)…', fn: async () => {
+        const [x, y] = multiList(); const keep = x.data && !y.data ? x : y.data && !x.data ? y : x, dup = keep === x ? y : x;
+        if (!await confirmBox('Merge devices', `Merge <b>${esc(dup.hostname)}</b> into <b>${esc(keep.hostname)}</b>? Its cables move over and the newest collected data is kept.`)) return;
+        mergeDevice(keep, dup); ui.multi.clear(); ui.sel = { type: 'sw', id: keep.id }; relink(); save(); drawTopo(); renderPanel(); toast('Devices merged.');
+      } });
       if (sw.group) grpItems.push({ key: 'ungrp', label: `Ungroup “${groupName(sw)}”`, fn: () => ungroup(sw) });
       const tagItems = [...grpItems, { key: 'tag', label: many ? `Add tag to ${ui.multi.size} devices…` : 'Add tag…', fn: () => tagDialog(sw) },
         ...(sw.tags || []).map(t => ({ key: 'rt' + t.t, label: `Remove tag “${t.t}”`, fn: () => removeTag(sw, t.t) }))];

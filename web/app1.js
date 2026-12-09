@@ -160,6 +160,7 @@ function swMacs(sw) {
   if (sw.data?.baseMac) m.add(sw.data.baseMac);
   for (const I of Object.values(sw.data?.stp?.instances || {})) if (I.bridgeMac) m.add(I.bridgeMac);
   if (sw.mac) m.add(normMac(sw.mac));
+  for (const x of sw.altMacs || []) m.add(x);   // MACs other switches see for it via LLDP
   return m;
 }
 /** the device an LLDP/CDP neighbour entry points to - by MAC and interfaces only, never by name or IP (names and
@@ -181,10 +182,12 @@ function findSwitchFor(sid, n, exceptId) {
   if (byMac) return byMac;
   if (me && n.local) {
     const withMac = list.find(t => (t.data?.lldp || []).some(m => { const mm = m.chassisMac || normMac(m.chassis); return mm && myMacs.has(mm) && portsCross(m); }));
-    if (withMac) return withMac;
-    if (!mac) {   // the neighbour sends no MAC: the interfaces alone, when exactly one device fits
+    if (withMac) { if (mac && !swMacs(withMac).has(mac)) withMac.altMacs = [...new Set([...(withMac.altMacs || []), mac])]; return withMac; }
+    // the interfaces alone, when exactly one collected device fits: the neighbour sends no MAC, or one no device
+    // is known by yet (its LLDP chassis MAC is then remembered for that device, so it is not added a second time)
+    if (!mac || !siteSw(sid).some(s => swMacs(s).has(mac))) {
       const c = list.filter(t => (t.data?.lldp || []).some(portsCross));
-      if (c.length === 1) return c[0];
+      if (c.length === 1) { if (mac) c[0].altMacs = [...new Set([...(c[0].altMacs || []), mac])]; return c[0]; }
     }
   }
   const cid = String(n.chassis || '').trim().toLowerCase();
@@ -239,7 +242,10 @@ function relinkInner(sid) {
           const st = P.sites.find(x => x.id === sid); const key = rogueKey(n);
           if ((st.rogueIgnored || []).includes(key)) continue;
           const accepted = (st.rogueAccepted || []).includes(key);
-          if (!accepted && st.subnets && st.subnets.trim() && !(n.mgmt && ipInScope(st.subnets, n.mgmt))) {
+          // a switch that the subnet scan did not find: ask whether to collect it too (or ignore it).
+          // One the scan did find is collected anyway, so it is not asked about.
+          if (!accepted && n.mgmt && typeof JOB !== 'undefined' && JOB.scan?.siteId === sid && JOB.scan.items.some(x => x.ip === n.mgmt)) continue;
+          if (!accepted) {
             if (!PENDING.some(x => x.sid === sid && x.key === key) && !ROGUE_LATER.has(sid + '|' + key)) PENDING.push({ sid, key, name: n.sysName || n.chassis, ip: n.mgmt || '', from: sw.hostname, port: n.local, platform: n.platform || '' });
             continue;
           }
@@ -642,6 +648,11 @@ function analyze(sid = site().id, id = curInst()) {
       else concl = 'The trail loops; TCs arrive from several directions.';
       add('warn', 'Topology-change trail', concl, { list: path.filter(p => p.port).map(p => `${p.sw.hostname}: ${p.how} ${p.port}${p.n != null ? ` (${fmtN(p.n)} TCN-Rx)` : ''}${p.next ? '  →  ' + p.next.hostname : ''}`).join('\n'), who: path.map(p => p.sw.id) });
     }
+  }
+  // devices that may be the same one (same name, but not merged because the hardware differs or is unknown)
+  { const by = {}; for (const x of siteSw().filter(x => x.kind !== 'ap' && shortName(x.hostname) && !isIp(x.hostname))) (by[shortName(x.hostname)] ||= []).push(x);
+    const twice = Object.values(by).filter(l => l.length > 1);
+    if (twice.length) add('warn', `${twice.length} name(s) used by more than one device`, 'These devices have the same hostname. If they are the same switch (e.g. one LLDP-discovered and one collected), delete the extra one or select both in the drawing, right-click and choose Merge; if they are different switches, give them unique hostnames.', { who: twice.flat().map(x => x.id), list: twice.map(l => `${l[0].hostname}: ${l.map(x => (x.ip || 'no IP') + (x.data ? ' (collected)' : x.stub ? ' (LLDP discovered)' : '')).join(', ')}`).join('\n') });
   }
   // layer 3
   { const L3 = l3Model();
