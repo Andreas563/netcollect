@@ -16,6 +16,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
@@ -35,15 +36,15 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyTitle("NETCOLLECT")]
 [assembly: System.Reflection.AssemblyProduct("NETCOLLECT")]
 [assembly: System.Reflection.AssemblyDescription("Read-only network collector and topology viewer")]
-[assembly: System.Reflection.AssemblyVersion("3.17.2.0")]
-[assembly: System.Reflection.AssemblyFileVersion("3.17.2.0")]
+[assembly: System.Reflection.AssemblyVersion("3.18.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("3.18.0.0")]
 
 namespace NetCollect
 {
     // ------------------------------------------------------------------ application / tray
     static class App
     {
-        public const string Version = "3.17.2";
+        public const string Version = "3.18.0";
         public static string ProgramDir, DataDir, Token, SshPath, SshVersion = "";
         public static int Port;
         public static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
@@ -809,12 +810,12 @@ namespace NetCollect
             return res.Distinct().ToList();
         }
 
-        static List<string> Sweep(Job job, List<string> ips, int port, int timeoutMs)
+        static List<string> Sweep(Job job, List<string> ips, int port, int timeoutMs, int chunkSize = 200, bool progress = true)
         {
             var open = new List<string>();
-            for (int i = 0; i < ips.Count && !job.Cancel; i += 200)
+            for (int i = 0; i < ips.Count && !job.Cancel; i += chunkSize)
             {
-                var chunk = ips.Skip(i).Take(200).ToList();
+                var chunk = ips.Skip(i).Take(chunkSize).ToList();
                 var socks = new List<Tuple<string, Socket, IAsyncResult>>();
                 foreach (var ip in chunk)
                 {
@@ -836,7 +837,7 @@ namespace NetCollect
                     try { if (t.Item3.IsCompleted) { t.Item2.EndConnect(t.Item3); if (t.Item2.Connected) open.Add(t.Item1); } } catch { }
                     try { t.Item2.Close(); } catch { }
                 }
-                lock (job.Lk) job.Done = Math.Min(ips.Count, i + chunk.Count);
+                if (progress) lock (job.Lk) job.Done = Math.Min(ips.Count, i + chunk.Count);
             }
             return open;
         }
@@ -970,20 +971,38 @@ namespace NetCollect
             return "";
         }
 
-        public static void Run(Job job, string subnets, string community)
+        public static void Run(Job job, string subnets, string community, Action<Dictionary<string, object>> onFound = null, bool telnetToo = false)
         {
             var notes = new List<string>();
             var ips = Expand(subnets, notes);
             foreach (var n in notes) job.AddLog("Note: " + n);
             if (ips.Count > 65536) { job.AddLog("Too many addresses (" + ips.Count + "). Use smaller ranges."); job.State = "failed"; return; }
             job.Total = ips.Count;
-            job.AddLog("Sweeping " + ips.Count + " address(es) for SSH on TCP/22 ...");
-            var open = Sweep(job, ips, 22, 900);
-            job.AddLog(open.Count + " host(s) answer on SSH. Identifying (banner, DNS" + (community != "" ? ", SNMP" : "") + ", MAC) ...");
+            job.AddLog("Sweeping " + ips.Count + " address(es) for SSH on TCP/22" + (telnetToo ? " and telnet on TCP/23" : "") + ", 64 at a time with 2 s timeout and a second try ...");
             var arp = ArpTable();
-            Jobs.Parallel(open, 24, ip =>
+            int found = 0;
+            for (int c = 0; c < ips.Count && !job.Cancel; c += 64)
             {
-                string banner = Banner(ip);
+                var chunk = ips.Skip(c).Take(64).ToList();
+                // careful sweep: 2 s per address, then once more (3 s) for those that did not answer
+                var open = Sweep(job, chunk, 22, 2000, 64, false);
+                var again = chunk.Except(open).ToList();
+                if (again.Count > 0 && !job.Cancel) open.AddRange(Sweep(job, again, 22, 3000, 64, false));
+                var tel = new List<string>();
+                if (telnetToo && !job.Cancel) { var rest = chunk.Except(open).ToList(); if (rest.Count > 0) tel = Sweep(job, rest, 23, 2000, 64, false); }
+                lock (job.Lk) job.Done = Math.Min(ips.Count, c + chunk.Count);
+                if (open.Count + tel.Count > 0) { found += open.Count + tel.Count; job.AddLog("found " + string.Join(", ", open.Concat(tel)) + " - identifying" + (onFound != null ? " and collecting" : "")); arp = ArpTable(); }
+                var tlist = new HashSet<string>(tel);
+                Jobs.Parallel(open.Concat(tel).ToList(), 24, ip => Identify(job, ip, community, arp, tlist.Contains(ip), onFound), job);
+            }
+            job.AddLog(found + " host(s) answer on SSH" + (telnetToo ? " / telnet" : "") + ".");
+            FinishScan(job);
+        }
+
+        static void Identify(Job job, string ip, string community, Dictionary<string, string> arp, bool telnetOnly, Action<Dictionary<string, object>> onFound)
+        {
+            {
+                string banner = telnetOnly ? "" : Banner(ip);
                 var snmp = Snmp(ip, community);
                 string dns = Dns(ip), mac;
                 arp.TryGetValue(ip, out mac);
@@ -991,8 +1010,14 @@ namespace NetCollect
                 string name = snmp.ContainsKey("name") && snmp["name"] != "" ? snmp["name"] : dns != "" ? dns.Split('.')[0] : "";
                 string how;
                 string vendor = Guess(banner, descr, mac ?? "", out how);
-                lock (job.Lk) job.Items.Add(U.D("ip", ip, "hostname", name, "vendor", vendor, "how", how, "banner", banner, "sysdescr", descr, "mac", mac ?? "", "dns", dns));
-            }, job);
+                var item = U.D("ip", ip, "hostname", name, "vendor", vendor, "how", how + (telnetOnly ? (how != "" ? ", " : "") + "telnet only" : ""), "banner", banner, "sysdescr", descr, "mac", mac ?? "", "dns", dns);
+                lock (job.Lk) job.Items.Add(item);
+                if (onFound != null) { try { onFound(item); } catch (Exception e) { NetCollect.Log.Error(e.ToString()); } }
+            }
+        }
+
+        static void FinishScan(Job job)
+        {
             List<Dictionary<string, object>> items;
             lock (job.Lk) { items = job.Items.OrderBy(i => IpKey(U.S(i, "ip"))).ToList(); job.Items.Clear(); job.Items.AddRange(items); }
             string file = Path.Combine(App.DataDir, "scans", "scan-" + U.SafeName(job.SiteName) + "-" + DateTime.Now.ToString("yyyyMMdd-HHmm") + ".csv");
@@ -1418,16 +1443,54 @@ namespace NetCollect
             job.ResultFile = runDir;
             job.Total = hosts.Count;
             job.AddLog("Collecting from " + hosts.Count + " switch(es), " + parallel + " at a time. Output: " + runDir);
-            Jobs.Parallel(hosts, parallel, h =>
+            Jobs.Parallel(hosts, parallel, h => CollectOne(job, h, user, pw, enablePw, legacy, runDir, siteKey, telnetFallback), job);
+            WriteSummary(job, runDir);
+        }
+
+        static void CollectOne(Job job, Dictionary<string, object> h, string user, string pw, string enablePw, bool legacy, string runDir, string siteKey, bool telnetFallback)
+        {
+            // per-switch login > login typed for this run > saved default login of the site
+            string u = user, p = pw, e = enablePw, hu, hp, he;
+            if (Creds.Get(U.S(h, "ip"), out hu, out hp, out he) && hp != "") { u = hu; p = hp; e = he; }
+            else if (p == "" && Creds.Get(siteKey ?? "", out hu, out hp, out he)) { u = hu; p = hp; e = he; }
+            if (u == "" || p == "") { job.Set(h, "failed", "no login - enter one on the Collect tab or set a login for this switch"); lock (job.Lk) job.Done++; return; }
+            new Collector(job, h, u, p, e, legacy, runDir, telnetFallback).Run();
+            lock (job.Lk) job.Done++;
+        }
+
+        /// <summary>Scan &amp; collect: switches are collected while the scan is still running - each one as soon as it
+        /// has been found and identified. The job ends when the scan has finished and every switch is done.</summary>
+        public static void RunStreaming(Job job, Job scanJob, BlockingCollection<Dictionary<string, object>> queue, string user, string pw, string enablePw, bool legacy, int parallel, string siteKey, bool telnetFallback)
+        {
+            string runDir = Path.Combine(App.DataDir, "collected", U.SafeName(job.SiteName), DateTime.Now.ToString("yyyy-MM-dd_HHmmss"));
+            Directory.CreateDirectory(runDir);
+            job.ResultFile = runDir;
+            job.AddLog("Scan & collect: each switch is collected as soon as the scan finds it, " + parallel + " at a time. Output: " + runDir);
+            var workers = new List<Thread>();
+            for (int w = 0; w < Math.Max(1, parallel); w++)
             {
-                // per-switch login > login typed for this run > saved default login
-                string u = user, p = pw, e = enablePw, hu, hp, he;
-                if (Creds.Get(U.S(h, "ip"), out hu, out hp, out he) && hp != "") { u = hu; p = hp; e = he; }
-                else if (p == "" && Creds.Get(siteKey ?? "", out hu, out hp, out he)) { u = hu; p = hp; e = he; }
-                if (u == "" || p == "") { job.Set(h, "failed", "no login - enter one on the Collect tab or set a login for this switch"); lock (job.Lk) job.Done++; return; }
-                new Collector(job, h, u, p, e, legacy, runDir, telnetFallback).Run();
-                lock (job.Lk) job.Done++;
-            }, job);
+                var t = new Thread(delegate ()
+                {
+                    try
+                    {
+                        foreach (var h in queue.GetConsumingEnumerable())
+                        {
+                            if (job.Cancel) { job.Set(h, "cancelled", ""); lock (job.Lk) job.Done++; continue; }
+                            try { CollectOne(job, h, user, pw, enablePw, legacy, runDir, siteKey, telnetFallback); } catch (Exception e) { NetCollect.Log.Error(e.ToString()); }
+                        }
+                    }
+                    catch (Exception e) { NetCollect.Log.Error(e.ToString()); }
+                }) { IsBackground = true, Name = "collect-" + w };
+                workers.Add(t); t.Start();
+            }
+            // cancelling the collection also stops the scan
+            new Thread(delegate () { while (scanJob.State == "running") { if (job.Cancel) scanJob.Cancel = true; Thread.Sleep(300); } }) { IsBackground = true }.Start();
+            foreach (var t in workers) t.Join();
+            WriteSummary(job, runDir);
+        }
+
+        static void WriteSummary(Job job, string runDir)
+        {
             var sb = new StringBuilder("ip,hostname,vendor,status,message,file\r\n");
             lock (job.Lk)
                 foreach (var h in job.Items)
@@ -2201,10 +2264,39 @@ namespace NetCollect
                     case "/api/scan":
                         {
                             if (Jobs.AnyRunning("scan")) throw new Exception("a scan is already running");
-                            var job = Jobs.Create("scan", U.S(b, "siteId"), U.S(b, "siteName"));
                             string subnets = U.S(b, "subnets"), comm = U.S(b, "community");
-                            Jobs.Start(job, delegate { Scanner.Run(job, subnets, comm); });
-                            HttpServer.SendJson(s, U.D("id", job.Id));
+                            bool tel = U.B(b, "telnet");
+                            if (!U.B(b, "andCollect"))
+                            {
+                                var sj = Jobs.Create("scan", U.S(b, "siteId"), U.S(b, "siteName"));
+                                Jobs.Start(sj, delegate { Scanner.Run(sj, subnets, comm, null, tel); });
+                                HttpServer.SendJson(s, U.D("id", sj.Id));
+                                return;
+                            }
+                            // scan & collect: every switch is collected as soon as it has been found
+                            if (App.SshPath == null) throw new Exception("Windows OpenSSH client (ssh.exe) not found. Add it under Settings > System > Optional features > OpenSSH Client.");
+                            if (!Native.ConPtySupported()) throw new Exception("This Windows version has no pseudo console (needs Windows 10 1809 or newer).");
+                            if (Jobs.AnyRunning("collect")) throw new Exception("a collection is already running");
+                            string user = U.S(b, "username"), pw = U.S(b, "password"), loginKey = U.S(b, "loginKey").Trim(), en = U.S(b, "enable");
+                            if (loginKey != "" && !Regex.IsMatch(loginKey, @"^site-[A-Za-z0-9\-]+$")) throw new Exception("invalid login key");
+                            if (pw != "" && U.B(b, "save")) Creds.Set(loginKey, user, pw, en, false);
+                            bool legacy = U.B(b, "legacy"), tryUnknown = U.B(b, "tryUnknown");
+                            int par = Math.Max(1, Math.Min(16, U.I(b, "parallel", 6)));
+                            var scanJob = Jobs.Create("scan", U.S(b, "siteId"), U.S(b, "siteName"));
+                            var cj = Jobs.Create("collect", U.S(b, "siteId"), U.S(b, "siteName"));
+                            var queue = new BlockingCollection<Dictionary<string, object>>();
+                            Action<Dictionary<string, object>> onFound = it =>
+                            {
+                                if (U.S(it, "vendor") == "" && !tryUnknown) return;
+                                var h = U.D("ip", U.S(it, "ip"), "hostname", U.S(it, "hostname"), "vendor", U.S(it, "vendor"), "status", "queued", "msg", "", "file", "");
+                                lock (cj.Lk) { cj.Items.Add(h); cj.Total++; }
+                                cj.AddLog(U.S(it, "ip") + " found (" + (U.S(it, "vendor") == "" ? "vendor unknown" : U.S(it, "vendor")) + ") - collecting");
+                                queue.Add(h);
+                            };
+                            Jobs.Start(scanJob, delegate { try { Scanner.Run(scanJob, subnets, comm, onFound, tel); } finally { queue.CompleteAdding(); } });
+                            if (tel) cj.AddLog("Telnet fallback is allowed for this site.");
+                            Jobs.Start(cj, delegate { Collector.RunStreaming(cj, scanJob, queue, user, pw, en, legacy, par, loginKey, tel); });
+                            HttpServer.SendJson(s, U.D("id", scanJob.Id, "collectId", cj.Id));
                             return;
                         }
                     case "/api/collect":

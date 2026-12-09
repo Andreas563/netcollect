@@ -89,7 +89,7 @@ const Parser = (() => {
     const maskLen = m => m.split('.').reduce((a, o) => a + ((+o).toString(2).match(/1/g) || []).length, 0);
     const port = p => (r.ports[normPort(p)] ||= { name: p, desc: '', edge: false, bpduGuard: false, bpduFilter: false, bpduTimeout: null, rootGuard: false, loopGuard: false, loopProtect: false, shutdown: false, mode: '', access: '', allowed: '', native: '', lag: '', untagged: [], tagged: [], dot1x: false, macAuth: false });
     let curVlan = '';
-    let cur = null, curType = '', fortiEdit = null, fortiCtx = '';
+    let cur = null, curType = '', fortiEdit = null, fortiCtx = '', fortiIf = null; const fortiStack = [];
     let mstBlock = false, rctx = '', vrrpOn = '';
     r.l3 = { meta: {}, vrfs: [], ospf: null, bgp: null };
     // details of a routed interface: DHCP relay, VRF, gateway redundancy, OSPF
@@ -100,10 +100,15 @@ const Parser = (() => {
       if ((m = t.match(/^ip helper-address\s+(?:vrf\s+\S+\s+)?(\d+\.\d+\.\d+\.\d+)/i))) { o.helpers.push(m[1]); return true; }
       if ((m = t.match(/^(?:vrf attach|vrf forwarding|ip vrf forwarding|vrf member)\s+(\S+)/i))) { o.vrf = m[1]; return true; }
       if ((m = t.match(/^active-gateway ip\s+(?!mac)(\d+\.\d+\.\d+\.\d+)/i))) { o.fhrp.push({ type: 'VSX active-gateway', vip: m[1] }); return true; }
-      if ((m = t.match(/^standby\s+(\d+)\s+ip\s+(\d+\.\d+\.\d+\.\d+)/i))) { o.fhrp.push({ type: 'HSRP', group: m[1], vip: m[2] }); return true; }
-      if ((m = t.match(/^vrrp\s+(\d+)\s+(?:ip|address)\s+(\d+\.\d+\.\d+\.\d+)/i))) { o.fhrp.push({ type: 'VRRP', group: m[1], vip: m[2] }); return true; }
-      if ((m = t.match(/^vrrp\s+(?:vrid\s+)?(\d+)\b/i))) { vrrpOn = m[1]; return true; }
-      if (vrrpOn && (m = t.match(/^(?:virtual-ip-address|address)\s+(\d+\.\d+\.\d+\.\d+)/i))) { o.fhrp.push({ type: 'VRRP', group: vrrpOn, vip: m[1] }); return true; }
+      // HSRP: "standby 10 ip 10.1.1.1" or without a group (group 0): "standby ip 10.1.1.1"
+      if ((m = t.match(/^standby\s+(?:(\d+)\s+)?ip\s+(\d+\.\d+\.\d+\.\d+)/i))) { o.fhrp.push({ type: 'HSRP', group: m[1] || '0', vip: m[2] }); return true; }
+      if ((m = t.match(/^standby\s+(\d+)\s+/i))) { o.hsrpGroups = [...new Set([...(o.hsrpGroups || []), m[1]])]; return true; }
+      // VRRP on one line: Cisco "vrrp 1 ip X", ProVision "vrrp vrid 1 virtual-ip-address X"
+      if ((m = t.match(/^vrrp\s+(?:vrid\s+)?(\d+)\s+(?:ip|address|virtual-ip-address)\s+(\d+\.\d+\.\d+\.\d+)/i))) { o.fhrp.push({ type: 'VRRP', group: m[1], vip: m[2] }); return true; }
+      // VRRP sub-block: ProVision "vrrp vrid 1", CX / IOS-XE "vrrp 1 address-family ipv4" - the address follows on its own line
+      if ((m = t.match(/^vrrp\s+(?:vrid\s+)?(\d+)\b/i))) { vrrpOn = m[1]; o.vrrpGroups = [...new Set([...(o.vrrpGroups || []), m[1]])]; return true; }
+      if (vrrpOn && (m = t.match(/^(?:virtual-ip-address|address|ip address|virtual-ip)\s+(\d+\.\d+\.\d+\.\d+)/i))) { o.fhrp.push({ type: 'VRRP', group: vrrpOn, vip: m[1] }); return true; }
+      if (vrrpOn && /^(owner|backup|priority|preempt|enable|disable|no shutdown|shutdown|version|timers|advertisement)/i.test(t)) return true;
       if ((m = t.match(/^ip ospf\s+(?:\d+\s+)?area\s+(\S+)/i))) { o.ospf = m[1]; return true; }
       if (/^ip pim/i.test(t)) { o.pim = true; return true; }
       if (/^shutdown$/i.test(t)) { o.shutdown = true; return false; }
@@ -200,10 +205,11 @@ const Parser = (() => {
       if (vendor === 'aruba' && (m = t.match(/^trunk\s+(\S+)\s+(trk\d+)/i))) { for (const p of expandPorts(m[1])) port(p).lag = m[2]; }
       // FortiSwitch
       if (vendor === 'fortinet') {
-        if ((m = t.match(/^config (.+)/))) { fortiCtx = m[1]; continue; }
+        if ((m = t.match(/^config (.+)/))) { fortiStack.push([fortiCtx, fortiEdit]); if (fortiCtx === 'system interface' && fortiEdit) fortiIf = fortiEdit; fortiCtx = m[1]; fortiEdit = null; continue; }
         if ((m = t.match(/^edit\s+"?([^"]+)"?/))) { fortiEdit = m[1]; continue; }
         if (t === 'next') { fortiEdit = null; continue; }
-        if (t === 'end') { fortiCtx = ''; continue; }
+        if (t === 'end') { const p = fortiStack.pop() || ['', null]; fortiCtx = p[0]; fortiEdit = p[1]; continue; }
+        if (fortiCtx === 'vrrp' && fortiIf && (m = t.match(/^set (?:vrip|vip|virtual-ip)\s+(\d+\.\d+\.\d+\.\d+)/))) l3m(fortiIf).fhrp.push({ type: 'VRRP', group: fortiEdit || '', vip: m[1] });
         if (fortiCtx === 'switch interface' && fortiEdit) {
           const o = port(fortiEdit);
           if ((m = t.match(/^set description\s+"?([^"]*)"?/))) o.desc = m[1];
@@ -233,12 +239,13 @@ const Parser = (() => {
         if (/^(vlan\s*\d+|vlan\d+|loopback|mgmt|management)/i.test(name)) { cur = null; curType = 'l3'; l3Name = name; continue; }
         cur = port(name); curType = 'port'; continue;
       }
-      if ((m = t.match(/^vlan\s+(\d+)\s*$/i)) && vendor === 'aruba') { cur = null; curType = 'l3'; l3Name = 'vlan ' + m[1]; curVlan = m[1]; continue; }
+      if ((m = t.match(/^vlan\s+(\d+)\s*$/i)) && vendor === 'aruba') { cur = null; curType = 'l3'; l3Name = 'vlan ' + m[1]; curVlan = m[1]; vrrpOn = ''; continue; }
       if (/^\S/.test(line) && !/^(description|name|no |vlan |spanning|loop|lag|ip |shutdown|switchport|channel|untagged|tagged|exit|mtu|speed)/i.test(t) && !/^interface/i.test(t)) {
         // top-level line ends the block (tolerates screen-artifact leading spaces on 'interface')
         if (!/^\s/.test(line)) { cur = null; curType = ''; }
       }
-      if (t === 'exit' || t === '!') { cur = null; curType = ''; continue; }
+      if ((t === 'exit' || t === 'exit-vrrp') && vrrpOn) { vrrpOn = ''; continue; }   // end of the vrrp sub-block only
+      if (t === 'exit' || t === '!') { cur = null; curType = ''; vrrpOn = ''; continue; }
       if (curType === 'l3') {
         if ((m = t.match(/^ip address\s+(\d+\.\d+\.\d+\.\d+)(?:\/(\d+)|\s+(\d+\.\d+\.\d+\.\d+))?/i))) {
           r.mgmtIps.push(m[1]);
@@ -823,6 +830,18 @@ const Parser = (() => {
   // "show standby brief" / "show vrrp brief": interface, group, state, virtual IP
   function parseFhrp(lines) {
     const out = [];
+    // multi-line blocks (ProVision "show vrrp", CX "show vrrp"): VLAN / VRID / State / Virtual IP on separate lines
+    let blk = null; const flush = () => { if (blk && blk.vip) out.push({ iface: blk.iface || '', group: blk.group || '', state: blk.state || '', vip: blk.vip }); blk = null; };
+    for (const raw of lines) {
+      const t = raw.trim(); let m;
+      if ((m = t.match(/^(?:VLAN ID|Interface|VRRP .*(?:for|on)\s+(?:VLAN|interface))\s*:?\s*(\S+)/i))) { flush(); blk = { iface: m[1] }; continue; }
+      if (!blk) continue;
+      if ((m = t.match(/^(?:Virtual Router ID|VRID|Group)\s*:?\s*(\d+)/i))) blk.group = m[1];
+      if ((m = t.match(/^(?:State|Current State|Status)\s*:?\s*(Master|Backup|Init\w*|Active|Standby)/i))) blk.state = m[1][0].toUpperCase() + m[1].slice(1).toLowerCase();
+      if ((m = t.match(/^(?:Virtual IP(?: Address)?(?:es)?|Primary Virtual IP|IP Address)\s*:?\s*(\d+\.\d+\.\d+\.\d+)/i))) blk.vip ||= m[1];
+    }
+    flush();
+    if (out.length) return out;
     for (const raw of lines) {
       const t = raw.trim(); const st = t.match(/\b(Active|Standby|Master|Backup|Init|Listen|Speak)\b/i); const ips = t.match(/\d+\.\d+\.\d+\.\d+/g) || [];
       if (!st || !ips.length || /^interface\s/i.test(t)) continue;
@@ -923,7 +942,7 @@ const Parser = (() => {
     const metaOf = n => L.meta[String(n).toLowerCase().replace(/\s+/g, '')] || {};
     out.l3 = {
       routing: !!(cfg && cfg.ipRouting), defaultGw: (def && def.via) || (cfg && cfg.defaultGw) || '',
-      ifs: (cfg ? cfg.l3Ifs : []).map(x => { const m = metaOf(x.name); return { ...x, vname: x.vname || m.vname || '', helpers: m.helpers || [], vrf: m.vrf || '', fhrp: m.fhrp || [], ospf: m.ospf || '', shutdown: !!m.shutdown, pim: !!m.pim }; }),
+      ifs: (cfg ? cfg.l3Ifs : []).map(x => { const m = metaOf(x.name); return { ...x, vname: x.vname || m.vname || '', helpers: m.helpers || [], vrf: m.vrf || '', fhrp: [...(m.fhrp || []), ...(m.vrrpGroups || []).filter(g => !(m.fhrp || []).some(f => f.type === 'VRRP' && f.group === g)).map(g => ({ type: 'VRRP', group: g, vip: '' })), ...(m.hsrpGroups || []).filter(g => !(m.fhrp || []).some(f => f.type === 'HSRP' && f.group === g)).map(g => ({ type: 'HSRP', group: g, vip: '' }))], ospf: m.ospf || '', shutdown: !!m.shutdown, pim: !!m.pim }; }),
       routes: routes.filter(r => r.prefix !== '0.0.0.0/0'), defaults: routes.filter(r => r.prefix === '0.0.0.0/0'),
       vrfs: L.vrfs, ospf: L.ospf, bgp: L.bgp,
       ospfNbrs: pick(secs, /^show ip ospf neighbor/).flatMap(s => parseOspfNbrs(s.lines)),

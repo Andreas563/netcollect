@@ -29,14 +29,19 @@ function l3Model(sid = site().id) {
     (ipOwners[c.ip + '|' + (x.vrf || '')] ||= []).push({ S, x });
   }
   const list = Object.values(subnets).sort((a, b) => (a.vrf || '').localeCompare(b.vrf || '') || ipInt(a.net.split('/')[0]) - ipInt(b.net.split('/')[0]));
+  const inNet = (ip, net) => { const [n, l] = net.split('/'); const a = ipInt(ip), b = ipInt(n); if (a == null || b == null) return false; const m = +l === 0 ? 0 : (0xffffffff << (32 - +l)) >>> 0; return ((a & m) >>> 0) === ((b & m) >>> 0); };
   for (const sn of list) {
+    // configured VRRP / HSRP / active-gateway, plus what "show vrrp" / "show standby" reports for this subnet
     sn.fhrp = sn.gws.flatMap(g => (g.x.fhrp || []).map(f => ({ ...f, S: g.S })));
+    for (const g of sn.gws) for (const st of g.S.data.l3.fhrpState || []) if (st.vip && inNet(st.vip, sn.net) && !sn.fhrp.some(f => f.vip === st.vip)) sn.fhrp.push({ type: /Active|Standby|Listen|Speak/.test(st.state) ? 'HSRP' : 'VRRP', group: st.group, vip: st.vip, S: g.S, state: st.state });
+    for (const f of sn.fhrp) if (!f.vip) f.vip = sn.fhrp.find(x => x.vip && x.group === f.group)?.vip || '';
     sn.helpers = [...new Set(sn.gws.flatMap(g => g.x.helpers || []))];
     sn.names = [...new Set(sn.gws.map(g => g.x.vname || g.x.name))];
     sn.multi = new Set(sn.gws.map(g => g.S.id)).size > 1;
     sn.noFhrp = sn.multi && !sn.fhrp.length;
   }
-  const dupIps = Object.entries(ipOwners).filter(([, o]) => new Set(o.map(x => x.S.id)).size > 1).map(([k, o]) => ({ ip: k.split('|')[0], vrf: k.split('|')[1], owners: o }));
+  const vips = new Set(list.flatMap(sn => sn.fhrp.map(f => f.vip)).filter(Boolean));
+  const dupIps = Object.entries(ipOwners).filter(([k, o]) => new Set(o.map(x => x.S.id)).size > 1 && !vips.has(k.split('|')[0])).map(([k, o]) => ({ ip: k.split('|')[0], vrf: k.split('|')[1], owners: o }));   // a VRRP owner's real IP = the virtual IP is fine
   const ospf = sws.filter(S => S.data.l3.ospf || (S.data.l3.ospfNbrs || []).length);
   const bgp = sws.filter(S => S.data.l3.bgp || (S.data.l3.bgpNbrs || []).length);
   const ospfBad = ospf.flatMap(S => (S.data.l3.ospfNbrs || []).filter(n => !/FULL/.test(n.state) && !(n.state === '2WAY' && /DROTHER/i.test(n.role))).map(n => ({ S, n })));
@@ -72,7 +77,7 @@ function renderL3(pg) {
     <div class="tbl-wrap"><table class="t"><thead><tr><th>Subnet</th>${M.vrfs.length ? '<th>VRF</th>' : ''}<th>VLAN / interface</th><th>Gateway(s)</th><th>Redundancy</th><th>DHCP relay</th><th>Notes</th></tr></thead><tbody>
     ${subs.map(sn => `<tr><td class="mono">${esc(sn.net)}</td>${M.vrfs.length ? `<td>${esc(sn.vrf || 'default')}</td>` : ''}<td>${sn.names.map(esc).join(', ')}</td>
       <td>${sn.gws.map(g => `${swLink(g.S)} <span class="mono">${esc(g.ip)}</span>${g.x.shutdown ? ' <span class="badge">shut</span>' : ''}`).join('<br>')}</td>
-      <td>${sn.fhrp.length ? sn.fhrp.map(x => `${badge(x.type, 'info')} <span class="mono">${esc(x.vip)}</span>${x.group ? ` <span class="muted">grp ${esc(x.group)}</span>` : ''}`).filter((v, i, a) => a.indexOf(v) === i).join('<br>') : '<span class="muted">–</span>'}</td>
+      <td>${sn.fhrp.length ? sn.fhrp.map(x => `${badge(x.type, 'info')} <span class="mono">${esc(x.vip || 'virtual IP not in config')}</span>${x.group ? ` <span class="muted">grp ${esc(x.group)}</span>` : ''}${x.state ? ' ' + badge(x.state, /Master|Active/.test(x.state) ? 'ok' : '') : ''}`).filter((v, i, a) => a.indexOf(v) === i).join('<br>') : '<span class="muted">–</span>'}</td>
       <td class="mono">${sn.helpers.map(esc).join('<br>') || '<span class="muted">–</span>'}</td>
       <td>${sn.noFhrp ? badge('gateway on ' + new Set(sn.gws.map(g => g.S.id)).size + ' switches, no VRRP/HSRP', 'warn') : ''}${M.dupIps.some(d => sn.gws.some(g => g.ip === d.ip && (g.x.vrf || '') === d.vrf)) ? ' ' + badge('duplicate IP', 'crit') : ''}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">No subnet matches.</td></tr>'}</tbody></table></div>
     ${M.ospf.length || M.bgp.length ? `<h3 class="tch">Routing protocols</h3><div class="grid2">

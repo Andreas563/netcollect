@@ -155,6 +155,7 @@ function renderLldp(pg) {
     <div class="row" style="margin-bottom:10px"><input type="search" id="lFilter" placeholder="Filter switch, port, neighbour, IP…" value="${esc(ui.lfilter || '')}" style="width:300px">
       <label class="chk"><input type="checkbox" id="lOnly" ${ui.lonlySw ? 'checked' : ''}>Switches only</label>
       ${unknownSw.length ? `<button class="btn" id="addAllN">Add ${unknownSw.length} unknown switch neighbour(s)</button>` : ''}
+      <button class="btn sm" id="lReview" title="Show the window for switches found via LLDP outside your scan subnets again">Review unknown switches…</button>
       <button class="btn sm" id="lOpenAll" style="margin-left:auto">Open all</button><button class="btn sm" id="lCloseAll">Close all</button>
       <span class="muted">${show.length} of ${rows.length} neighbours · ${groups.length} switch(es)</span></div>
     <div id="lGroups">${groups.map(g => {
@@ -179,6 +180,7 @@ function renderLldp(pg) {
   bindGoto(pg);
   $('#lFilter').oninput = e => { ui.lfilter = e.target.value; renderLldp(pg); const el = $('#lFilter'); el.focus(); el.setSelectionRange(el.value.length, el.value.length); };
   $('#lOnly').onchange = e => { ui.lonlySw = e.target.checked; renderLldp(pg); };
+  $('#lReview').onclick = () => { ROGUE_LATER.clear(); PENDING.length = 0; relink(site().id); if (!PENDING.length) toast(site().subnets?.trim() ? 'No unknown switches are waiting for a decision.' : 'Unknown switches are only asked about when the site has scan subnets (Collect page) – without them they are added to the drawing directly.'); else showPendingRogue(); };
   $('#lOpenAll').onclick = () => { for (const g of groups) ui.lOpen[g.s.id] = true; renderLldp(pg); };
   $('#lCloseAll').onclick = () => { ui.lOpen = {}; renderLldp(pg); };
   if ($('#addAllN')) $('#addAllN').onclick = () => {

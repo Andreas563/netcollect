@@ -54,8 +54,9 @@ function openSsh(sw) {
 }
 
 /* ---------- unknown switches outside the scanned subnets ---------- */
-function showPendingRogue() {
-  if (!PENDING.length || $('.modal-bg')) return;
+function showPendingRogue(tries = 0) {
+  if (!PENDING.length) return;
+  if ($('.modal-bg')) { if (tries < 30) setTimeout(() => showPendingRogue(tries + 1), 2000); return; }
   const list = PENDING.slice();
   modal({ title: `Unknown switch${list.length > 1 ? 'es' : ''} found via LLDP`, width: 760, body: `<p style="margin-top:0">These switches answer LLDP with BPDUs but are <b>not in the subnets you scan</b> (or have no management address). They may be unmanaged, misconfigured or rogue. Accept to add them to the drawing – marked as unknown.</p>
     ${APP ? `<p class="muted" style="font-size:12.5px">“Accept &amp; collect” logs in to the accepted switches with the same login as the last run (or their own saved login). Switches without a management IP are added but cannot be collected.</p>` : ''}
@@ -255,7 +256,18 @@ async function startScan(andCollect) {
   if (!s.subnets.trim()) return toast('Enter at least one subnet, e.g. 10.0.0.0/24', { err: true });
   if (andCollect && !CRED.pw && !defaultCred()?.hasPassword) return toast('Enter username and password first.', { err: true });
   try {
-    const r = await api('/api/scan', { siteId: s.id, siteName: s.name, subnets: s.subnets, community: CRED.community });
+    if (andCollect && APP) {
+      // scan & collect: the program logs in to each switch as soon as the scan has found it
+      let key = siteLoginKey(s);
+      if (st.saveLogin && CRED.pw && key !== '') { key = ownSiteKey(s); s.loginKey = key; }
+      const r = await api('/api/scan', { siteId: s.id, siteName: s.name, subnets: s.subnets, community: CRED.community, andCollect: true, telnet: !!s.telnetFallback, tryUnknown: !!st.tryUnknown,
+        username: s.loginUser ?? (defaultCred(s)?.user || ''), password: CRED.pw, enable: CRED.enable, parallel: st.parallel, legacy: st.legacy, save: st.saveLogin && !!CRED.pw, loginKey: key });
+      if (st.saveLogin && CRED.pw) setTimeout(loadCreds, 500);
+      JOB.emptyBefore = new Set(P.sites.filter(x => !siteSw(x.id).some(w => w.data)).map(x => x.id));
+      beginJob(r.collectId, 'collect', s.id, { scanId: r.id });
+      return;
+    }
+    const r = await api('/api/scan', { siteId: s.id, siteName: s.name, subnets: s.subnets, community: CRED.community, telnet: !!s.telnetFallback });
     beginJob(r.id, 'scan', s.id, { andCollect });
   } catch (e) { toast(esc(e.message), { err: true }); }
 }
@@ -275,6 +287,7 @@ async function startCollect(list) {
   } catch (e) { toast(esc(e.message), { err: true }); }
 }
 function beginJob(id, type, siteId, extra) {
+  if (type === 'collect') ROGUE_LATER.clear();   // “decide later” lasts until the next collection
   const st = P.sites.find(s => s.id === siteId);
   if (st) { st.collectLog ||= []; st.collectLog.push(`=== ${type === 'scan' ? 'Scan' : 'Collect'} started ${new Date().toLocaleString()} ===`); }
   JOB.cur = { id, type, siteId, ...extra }; JOB.outSeen = 0; JOB.logSeen = 0; JOB.log = []; JOB.snap = { state: 'running', type, done: 0, total: 0, siteId, items: [] };
@@ -320,6 +333,12 @@ function finishJob(r) {
       setTimeout(() => { const keep = P.activeSiteId; P.activeSiteId = cur.siteId; startCollect(list); P.activeSiteId = keep; }, 50);
     } else toast(`Scan finished: ${r.items.length} SSH host(s), ${n} look like switches.`);
   } else {
+    if (cur.scanId) api(`/api/job?id=${cur.scanId}&since=0&logSince=0`).then(sr => {
+      const st = appSettings();
+      JOB.scan = { siteId: cur.siteId, items: (sr.items || []).map(x => ({ ...x, checked: !!x.vendor || st.tryUnknown })) };
+      const keep = P.activeSiteId; P.activeSiteId = cur.siteId; addScanned(JOB.scan.items.filter(x => x.checked)); P.activeSiteId = keep;
+      save(); if (ui.tab === 'collect') renderMain();
+    }).catch(() => { });
     const ok = (r.items || []).filter(i => i.status === 'done').length, bad = (r.items || []).length - ok;
     for (const sid of JOB.emptyBefore) if (siteSw(sid).some(s => s.data)) { const keep = P.activeSiteId; P.activeSiteId = sid; autoLayout(true); site()._fitted = false; P.activeSiteId = keep; }
     for (const s of P.sites) relink(s.id);
