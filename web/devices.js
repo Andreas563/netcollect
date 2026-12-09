@@ -38,12 +38,16 @@ function findDeviceForImport(sid, d) {
   const ok = s => !differentHw(s, me);
   const sn = normSerial(d.serial), target = isIp(d.target) ? d.target : '';
   const macs = new Set([d.baseMac, ...Object.values(d.stp?.instances || {}).map(i => i.bridgeMac)].filter(Boolean));
+  // serial and base MAC first, then the name. An IP can be wrong (moved, reused, typed wrong), so it only matches a
+  // device that has no collected data yet (a scanned / manual entry) or one with the same name.
+  const nm = shortName(d.hostname || '');
+  const ipOk = s => !s.data || !nm || shortName(s.hostname) === nm || isIp(s.hostname);
   return (sn && list.find(s => devSerial(s) === sn)) ||
-    (target && list.find(s => ok(s) && s.ip === target)) ||
     (d.baseMac && list.find(s => ok(s) && swMacs(s).has(d.baseMac))) ||
+    (nm && (() => { const c = list.filter(s => ok(s) && shortName(s.hostname) === nm); return c.length > 1 ? (c.find(s => s.ip === target) || c[0]) : c[0]; })()) ||   // same name twice (factory default): the one we collected
     list.find(s => ok(s) && !s.data && [...swMacs(s)].some(m => macs.has(m))) ||
-    (d.mgmtIp && list.find(s => ok(s) && s.ip === d.mgmtIp)) ||
-    (d.hostname && list.find(s => ok(s) && shortName(s.hostname) === shortName(d.hostname))) || null;
+    (target && list.find(s => ok(s) && ipOk(s) && s.ip === target)) ||
+    (d.mgmtIp && list.find(s => ok(s) && ipOk(s) && s.ip === d.mgmtIp)) || null;
 }
 
 function sameDevice(a, b) {

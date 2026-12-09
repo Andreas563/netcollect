@@ -167,10 +167,21 @@ function findSwitchFor(sid, n, exceptId) {
   const nm = shortName(raw.replace(/\.\.\.$/, '')), mac = n.chassisMac || normMac(n.chassis), ip = n.mgmt;
   const list = siteSw(sid).filter(s => s.id !== exceptId);
   const sn = s => shortName(String(s.hostname).replace(/\.\.\.$/, ''));
+  // 1. the name, 2. the cable seen from the other end (its LLDP names us, with the same local and remote interface),
+  // 3. the chassis MAC. An IP from LLDP can be wrong (shared / old / other VRF), so it only finds a device that has no
+  // collected data of its own and only when the neighbour sends no name at all.
+  const me = exceptId ? swById(exceptId) : null, P2 = x => normPort(x || '');
+  const backRef = () => me && n.local ? list.find(t => (t.data?.lldp || []).some(m => {
+    const mn = shortName(String(m.sysName || '').replace(/\.\.\.$/, '')); if (!mn) return false;
+    const nameOk = /\.\.\.$/.test(m.sysName || '') ? sn(me).startsWith(mn) : sn(me) === mn;
+    const theirLocal = P2(m.local), ourLocal = P2(n.local);
+    return nameOk && (theirLocal === P2(n.portId) || theirLocal === P2(n.portDesc)) && (P2(m.portId) === ourLocal || P2(m.portDesc) === ourLocal);
+  })) : null;
   return (nm && list.find(s => trunc ? sn(s).startsWith(nm) : sn(s) === nm)) ||
     (nm && !trunc && list.find(s => /\.\.\.$/.test(s.hostname) && nm.startsWith(sn(s)))) ||
+    backRef() ||
     (mac && list.find(s => swMacs(s).has(mac))) ||
-    (ip && list.find(s => s.ip === ip)) || null;
+    (!nm && ip && list.find(s => s.ip === ip && !s.data)) || null;
 }
 function looksLikeSwitchNeighbor(sw, n) {
   if (n.isSwitch) return true;
