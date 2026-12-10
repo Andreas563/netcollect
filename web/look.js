@@ -97,7 +97,7 @@ function renderSettings(pg) {
         <label>Switches at a time</label>${sel('stPar', [[1, '1'], [2, '2'], [4, '4'], [6, '6 (default)'], [8, '8'], [12, '12'], [16, '16']], st.parallel)}
       </div>
         ${chk('stLegacy', st.legacy, 'Allow old SSH algorithms', 'diffie-hellman-group1/14-sha1, ssh-rsa, hmac-sha1/md5 – needed for older switches')}
-        ${chk('stSave', st.saveLogin, 'Save logins (encrypted with Windows DPAPI)')}
+        ${chk('stSave', st.saveLogin, 'Save logins (encrypted in the local vault)')}
         ${chk('stAuto', st.autoCollect, 'Collect automatically after a scan')}
         ${chk('stUnknown', st.tryUnknown, 'Also try hosts the scan could not identify')}
       </div>
@@ -373,6 +373,8 @@ function tileIcon(kind, color, l3) {
 function nodeBadge(x, y, text, bg, title) { const w = text.length * 6.6 + 12; return `<g transform="translate(${x},${y})"><rect width="${w}" height="17" rx="8.5" fill="${bg}"/><text x="${w / 2}" y="12.5" text-anchor="middle" font-size="10" font-weight="800" fill="#0e1318">${esc(text)}</text>${title ? `<title>${esc(title)}</title>` : ''}</g>`; }
 /* which badges are shown – Columns ▾ › Badges */
 const BADGES = [['bTags', 'Type tags (STACK, L3, FIREWALL …)'], ['bCustom', 'Your own tags'], ['bRoot', 'ROOT'], ['bTc', 'Topology-change count'], ['bIf', 'Interface warnings ⚠'], ['bClock', 'Clock warning ⏱'], ['bPing', 'Ping dot'], ['bPorts', 'Port numbers on cables'], ['bRoles', 'STP role letters on cables (R, D, A)'], ['bSchemPorts', 'Uplink ports in Schematic (49 → port 10)']];
+BADGES.push(['bFhrp', 'VRRP / HSRP partners (dashed line)']);
+BADGES.push(['bUnsaved', 'NOT SAVED (running ≠ startup config)']);
 const BADGE_OFF = new Set(['bRoles', 'bSchemPorts']);   // hidden until ticked
 const badgeOn = k => { const v = setting('badges', {})[k]; return v === undefined ? !BADGE_OFF.has(k) : v !== false; };
 const TAG_COLORS = [['#4fb3e8', 'Blue'], ['#3fcf8e', 'Green'], ['#e3a83f', 'Orange'], ['#e5574f', 'Red'], ['#b79cf0', 'Purple'], ['#e5739f', 'Pink'], ['#c9d1da', 'Grey']];
@@ -415,6 +417,7 @@ function nodeSvg(S, o) {
   const iconSvg = st && kind === 'switch' ? stackIcon(st.count, vcol) : ic.svg;
   const right = [];
   if (isRoot && badgeOn('bRoot')) right.push(['ROOT', '#e3a83f', 'Root bridge of ' + (o.instId || 'the instance')]);
+  if (badgeOn('bUnsaved') && typeof cfgState === 'function' && cfgState(S) === 'diff') right.push(['NOT SAVED', '#e5574f', 'Running-config differs from the startup-config – changes are lost at reboot (write memory)']);
   if (I?.tcCount >= 1000 && badgeOn('bTc')) right.push([fmtK(I.tcCount), I.tcCount >= 10000 ? '#e5574f' : '#c98a2b', `${fmtN(I.tcCount)} topology changes`]);
   let rx = W + 6; const rightSvg = right.map(([t, c, ti]) => { rx -= t.length * 6.6 + 14; return nodeBadge(rx, LABEL_Y - 9, t, c, ti); }).join('');
   let tx = ix + ICON_W + 5; const tagSvg = nodeTags(S).map(([t, c, ti]) => { const s2 = nodeBadge(tx, 4, t, c, ti); tx += tagW(t) + 4; return s2; }).join('');
@@ -1171,4 +1174,21 @@ function autoBend(sws) {
     }
     if (best && best.h < hits(A, B, mx, my)) l.bend = { dx: Math.round(nx * best.o), dy: Math.round(ny * best.o) };
   }
+}
+
+/** dashed purple line between switches that run VRRP / HSRP / active-gateway together, labelled with the protocol and the number of subnets */
+function fhrpLines(sws) {
+  if (!badgeOn('bFhrp') || schemOn()) return '';
+  let M; try { M = tickMemo('l3model|' + P.activeSiteId, () => l3Model()); } catch (e) { return ''; }
+  const vis = new Set(sws.map(s => s.id)); let out = '';
+  for (const p of M.partners) {
+    if (!vis.has(p.a.id) || !vis.has(p.b.id)) continue;
+    const A = p.a, B = p.b, mx = (A.x + B.x) / 2, my = (A.y + B.y) / 2, dx = B.x - A.x, dy = B.y - A.y, L = Math.hypot(dx, dy) || 1;
+    const bow = Math.max(40, L * 0.22), cx = mx - dy / L * bow, cy = my + dx / L * bow;   // a gentle arc, so it is not mistaken for a cable
+    const txt = [...p.types].map(t => t.replace(/VSX active-gateway|active-gateway/i, 'VSX AG')).join('/') + ' · ' + p.subnets.length;
+    out += `<g class="fhrp" pointer-events="visibleStroke"><path d="M${A.x} ${A.y}Q${cx} ${cy} ${B.x} ${B.y}" fill="none" stroke="#b79cf0" stroke-width="2" stroke-dasharray="7 5" stroke-opacity=".85"/>
+      <text x="${(mx + cx) / 2}" y="${(my + cy) / 2 - 4}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#b79cf0" paint-order="stroke" stroke="var(--bg)" stroke-width="3">${esc(txt)}</text>
+      <title>${esc(A.hostname)} ↔ ${esc(B.hostname)} – gateway redundancy (${esc([...p.types].join(', '))}):\n${esc(p.subnets.join('\n'))}</title></g>`;
+  }
+  return out;
 }

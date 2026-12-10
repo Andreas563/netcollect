@@ -9,7 +9,7 @@ const JOB = { cur: null, snap: null, outSeen: 0, logSeen: 0, log: [], scan: null
 const CRED = { pw: '', enable: '', community: '' };   // memory only – never saved
 function appSettings() { P.settings ||= {}; const s = P.settings; s.username ??= ''; s.parallel ??= 6; s.legacy ??= true; s.autoCollect ??= true; s.tryUnknown ??= false; s.saveLogin ??= true; s.sshClient ??= 'auto'; return s; }
 
-/* ---------- saved logins (encrypted by the program with Windows DPAPI; the page only sees user names) ---------- */
+/* ---------- saved logins (encrypted by the program in its local vault; the page only sees user names) ---------- */
 function loadCreds() { if (!APP) return Promise.resolve(); return api('/api/creds').then(c => { JOB.creds = c; }).catch(() => { }); }
 const credKey = k => String(k || '').trim().toLowerCase();
 const credFor = ip => ip ? (JOB.creds || []).find(c => c.key && credKey(c.key) === credKey(ip)) : undefined;
@@ -110,7 +110,7 @@ function appChrome() {
   document.title = 'NETCOLLECT';
   api('/api/info').then(i => { JOB.info = i; if (ui.tab === 'collect') renderMain(); }).catch(() => { });
   api('/api/profiles').then(p => { JOB.profiles = p; }).catch(() => { });
-  loadCreds();
+  vaultCheck().then(loadCreds);
   loadSchedule();
   setTimeout(importPending, 1500); setInterval(importPending, 60000);
 }
@@ -160,7 +160,7 @@ function renderCollect(pg) {
           <label>SSH on double-click</label><select id="cSshClient">${[['auto', 'SecureCRT if installed, else Windows OpenSSH'], ['securecrt', 'SecureCRT'], ['openssh', 'Windows OpenSSH console']].map(([k, l]) => `<option value="${k}" ${st.sshClient === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
         </div>
         <p style="font-size:12.5px;margin:10px 0 4px">${defaultCred() ? `Saved default login for this site: <b>${esc(defaultCred().user)}</b> ${defaultCred().hasPassword ? '· password saved' : ''}${siteLoginKey(s) === ownSiteKey(s) ? ' <a href="#" id="cForget">forget</a>' : ` <span class="muted">(${esc(loginKeyLabel(siteLoginKey(s)) || '')})</span>`}` : '<span class="muted">No default login saved for this site.</span>'} ${(JOB.creds || []).filter(c => c.key).length ? `· ${(JOB.creds || []).filter(c => c.key).length} switch(es) with their own login` : ''}</p>
-        <p class="muted" style="font-size:12px;margin-bottom:0">Logins are encrypted with Windows DPAPI, so only your Windows user on this PC can read them. The page never gets a saved password back. Set a separate login per switch on the Switches tab or in the side panel. Tip: use a read-only account.</p>
+        <p class="muted" style="font-size:12px;margin-bottom:0">Logins are encrypted on this PC (AES-256 vault, see Logins page), so only your Windows user – or your vault passphrase – can open them. The page never gets a saved password back. Set a separate login per switch on the Switches tab or in the side panel. Tip: use a read-only account.</p>
       </div>
       <div class="card"><h3>2 · Find switches <span class="muted" style="font-weight:400">(optional)</span></h3>
         <div class="form">
@@ -198,7 +198,7 @@ function renderCollect(pg) {
           <div>OpenSSH</div><div class="mono">${esc(info ? (info.ssh ? (info.sshVersion || info.ssh) : 'not found') : '…')}</div></div>
         <div class="row"><button class="btn sm" onclick="api('/api/open',{what:'data'})">Data folder</button><button class="btn sm" onclick="api('/api/open',{what:'collected'})">Collected output</button><button class="btn sm" onclick="api('/api/open',{what:'logs'})">Logs</button></div>
         <h3>Privacy</h3>
-        <p class="muted" style="font-size:12.5px;margin:0">Everything stays on this PC: project, collected configurations, scans and logs in the data folder (outside OneDrive), saved logins encrypted with Windows DPAPI, and this window runs in its own local Edge profile without sign-in, sync or online spell-check. The program only talks to the switches you collect from (SSH), SNMP/DNS for a scan, and this window on 127.0.0.1.</p>
+        <p class="muted" style="font-size:12.5px;margin:0">Everything stays on this PC: project, collected configurations, scans and logs in the data folder (outside OneDrive), saved logins and collected configurations encrypted in a local AES-256 vault, and this window runs in its own local Edge profile without sign-in, sync or online spell-check. The program only talks to the switches you collect from (SSH), SNMP/DNS for a scan, and this window on 127.0.0.1.</p>
         <h3>Previous collections</h3><div id="runsList" class="muted">Loading…</div>
       </div>
     </div>`;
@@ -637,7 +637,7 @@ function credUsers(c) {
 function devChip(s) { const st = P.sites.find(x => x.id === s.siteId); return `<span class="chip" data-cgoto="${s.id}" title="${esc(st?.name || '')} · ${esc(s.ip)}">${esc(s.hostname)}${P.sites.length > 1 ? ` <span class="muted">${esc(st?.name || '')}</span>` : ''}</span>`; }
 function credEditDialog(key, title, after) {
   const c = (JOB.creds || []).find(x => x.key === key);
-  modal({ title, body: `<p class="muted" style="margin-top:0">Stored encrypted with Windows DPAPI for your Windows user. Saved passwords are never shown – leave a password field empty to keep it.</p>
+  modal({ title, body: `<p class="muted" style="margin-top:0">Stored encrypted (AES-256 vault) on this PC. Saved passwords are never shown – leave a password field empty to keep it.</p>
     <div class="form"><label>Username</label><input type="text" id="ceUser" value="${esc(c?.user || '')}" autocomplete="off">
     <label>Password</label><input type="password" id="cePw" placeholder="${c?.hasPassword ? 'saved – leave empty to keep' : ''}" autocomplete="new-password">
     <label>Enable password</label><input type="password" id="ceEn" placeholder="${c?.hasEnable ? 'saved – leave empty to keep' : 'optional'}" autocomplete="new-password"></div>`,
@@ -684,14 +684,17 @@ async function renderCreds(pg) {
       <td style="white-space:nowrap"><button class="btn sm" data-cedit="${i}">Edit</button> <button class="btn sm danger" data-cdel="${i}">Delete</button></td></tr>`;
   }).join('');
   const noLogin = P.switches.filter(s => s.ip && !credFor(s.ip));
+  const again = () => { if (ui.tab === 'creds') renderCreds(pg); };
+  await vaultCheck(true);
   pg.innerHTML = `<h2>Credentials</h2>
-    <p class="lead">All saved logins. They are encrypted with Windows DPAPI for your Windows user and stored only on this PC (<span class="mono">%LOCALAPPDATA%\\NETCOLLECT</span>). Passwords are never shown and never sent to this page. A device uses its own login if it has one, otherwise the default login.</p>
+    <p class="lead">All saved logins. They are encrypted with AES-256 in the local vault and stored only on this PC (<span class="mono">%LOCALAPPDATA%\\NETCOLLECT</span>). Passwords are never shown and never sent to this page. A device uses its own login if it has one, otherwise the default login.</p>
     <div class="row" style="margin-bottom:12px;gap:8px"><button class="btn primary" id="crAdd">＋ Add login for devices…</button>${def ? '' : `<button class="btn" id="crDef">Set default login for “${esc(site().name)}”…</button>`}
       <span class="muted" style="margin-left:auto">${list.length} saved login(s) · ${P.switches.filter(s => s.ip).length} device(s) with IP${!def && noLogin.length ? ` · <span style="color:var(--amber)">${noLogin.length} device(s) without any login</span>` : ''}</span></div>
     ${list.length ? `<div class="card" style="margin-bottom:14px"><h3 style="margin-top:0">By username</h3><div style="display:flex;flex-direction:column;gap:8px">${Object.entries(byUser).map(([u, g]) => `<div><span class="mono"><b>${esc(u)}</b></span> <span class="muted">· ${g.users.size} device(s)${g.dflt ? ' · includes the default login' : ''} · ${g.entries} saved entr${g.entries === 1 ? 'y' : 'ies'}</span></div>`).join('')}</div></div>` : ''}
     ${list.length ? `<div class="tbl-wrap"><table class="t"><thead><tr><th>Login for</th><th>Username</th><th>Password</th><th>Enable</th><th>Changed</th><th>Used by</th><th></th></tr></thead><tbody>${rowsHtml}</tbody></table></div>`
-      : '<p class="muted">No saved logins yet. Save the default login on the Collect tab, or add a login for specific devices.</p>'}`;
-  const again = () => { if (ui.tab === 'creds') renderCreds(pg); };
+      : '<p class="muted">No saved logins yet. Save the default login on the Collect tab, or add a login for specific devices.</p>'}
+    ${vaultCardHtml()}`;
+  bindVaultCard(pg, again);
   $('#crAdd').onclick = () => credAddDialog(again);
   if ($('#crDef')) $('#crDef').onclick = () => { const k = siteLoginKey() === '' ? '' : ownSiteKey(); if (k) site().loginKey = k; save(); credEditDialog(k, loginKeyLabel(k) || 'Default login', again); };
   $$('[data-cedit]', pg).forEach(b => b.onclick = () => { const c = JOB.creds[+b.dataset.cedit]; credEditDialog(c.key, loginKeyLabel(c.key) || (c.key ? `Login for ${c.key}` : 'Default login'), again); });
@@ -731,4 +734,51 @@ function addSwitchSave(bg, collect) {
   const after = () => { save(); render(); if (collect) setTimeout(() => startCollect([sw]), 100); };
   if (own && APP && user) api('/api/creds', { key: ip, username: user, password: pw, enable: en, keep: true }).then(x => { JOB.creds = x; toast(`${esc(sw.hostname)} added with its own login.`); after(); }).catch(e => toast(esc(e.message), { err: true }));
   else { toast(`${esc(sw.hostname)} added.`); after(); }
+}
+
+/* ---------- local vault: logins, running-configs and collect output are sealed on disk ---------- */
+// AES-256 + HMAC-SHA-512 with one random 256-bit key (symmetric only = considered quantum-safe). The key is
+// wrapped by Windows DPAPI, or – with a vault passphrase – only by the passphrase (PBKDF2-HMAC-SHA-512).
+async function vaultCheck(quiet) {
+  if (!APP) return;
+  try { JOB.vault = await api('/api/vault'); } catch (e) { return; }
+  if (!JOB.vault.unlocked && !quiet && !document.querySelector('#vPass')) await vaultUnlockDialog();
+}
+function vaultUnlockDialog() {
+  return new Promise(res => {
+    modal({ title: 'Unlock the NETCOLLECT vault', body: `<p style="margin-top:0">Saved logins and collected configurations are protected with your vault passphrase.</p>
+      <div class="form"><label>Passphrase</label><input type="password" id="vPass" autocomplete="current-password"></div><p class="muted" id="vErr" style="color:var(--red)"></p>`,
+      buttons: [{ label: 'Later', onClick: () => res(false) }, { label: 'Unlock', cls: 'primary', onClick: bg => {
+        const pass = $('#vPass', bg).value;
+        api('/api/vault', { action: 'unlock', passphrase: pass }).then(r => { if (!r.ok) { $('#vErr', bg).textContent = r.error || 'Wrong passphrase'; return; } JOB.vault = r; bg.remove(); toast('Vault unlocked'); loadCreds(); res(true); })
+          .catch(e => { $('#vErr', bg).textContent = e.message; });
+        return false;
+      } }] });
+    setTimeout(() => { const i = $('#vPass'); if (i) i.onkeydown = e => { if (e.key === 'Enter') i.closest('.modal').querySelector('.btn.primary').click(); }; }, 50);
+  });
+}
+function vaultCardHtml() {
+  const v = JOB.vault; if (!APP || !v) return '';
+  return `<div class="card" style="margin-top:16px"><h3 style="margin-top:0">Local vault ${v.unlocked ? '<span class="badge ok">open</span>' : '<span class="badge crit">locked</span>'} ${v.passphrase ? '<span class="badge info">passphrase</span>' : '<span class="badge">Windows login</span>'}</h3>
+    <p class="muted" style="margin-top:0;font-size:12.5px">Saved logins, the collected running-configs and the raw collect files are encrypted on this PC with <b>${esc(v.cipher)}</b> using one random 256-bit key.
+      Only symmetric cryptography is used, which is considered safe against quantum computers (no RSA or elliptic curves that a quantum computer could break).
+      The key itself is protected by <b>${esc(v.kdf)}</b>.${v.passphrase ? ' No Windows key backup is involved – without the passphrase nothing can be opened, so keep it safe: it cannot be recovered.' :
+      ' On a domain PC, Windows also keeps a backup of that protection encrypted with the domain’s RSA key. Set a vault passphrase to remove that path too – then you type it once each time NETCOLLECT starts (scheduled collects wait until it is entered).'}</p>
+    <div class="row" style="gap:8px">${!v.unlocked ? '<button class="btn primary" id="vUnlock">Unlock…</button>' : v.passphrase ? '<button class="btn" id="vChange">Change passphrase…</button><button class="btn" id="vRemove">Remove passphrase</button><button class="btn" id="vLock">Lock now</button>' : '<button class="btn primary" id="vSet">Set vault passphrase…</button>'}</div></div>`;
+}
+function bindVaultCard(pg, again) {
+  const set = () => modal({ title: 'Vault passphrase', body: `<p style="margin-top:0">At least 12 characters. A long sentence is easiest to remember. <b>If it is lost, the saved logins and stored configurations cannot be opened</b> (collect again and re-enter logins).</p>
+      <div class="form"><label>Passphrase</label><input type="password" id="vP1" autocomplete="new-password"><label>Again</label><input type="password" id="vP2" autocomplete="new-password"></div><p id="vErr" style="color:var(--red)"></p>`,
+    buttons: [{ label: 'Cancel' }, { label: 'Set passphrase', cls: 'primary', onClick: bg => {
+      const a = $('#vP1', bg).value, b = $('#vP2', bg).value;
+      if (a.length < 12) { $('#vErr', bg).textContent = 'Use at least 12 characters.'; return false; }
+      if (a !== b) { $('#vErr', bg).textContent = 'The two entries differ.'; return false; }
+      api('/api/vault', { action: 'setpass', passphrase: a }).then(r => { JOB.vault = r; toast('Vault passphrase set – the key is no longer protected by Windows DPAPI'); again(); }).catch(e => toast(e.message, { kind: 'err' }));
+    } }] });
+  $('#vSet', pg)?.addEventListener('click', set);
+  $('#vChange', pg)?.addEventListener('click', set);
+  $('#vRemove', pg)?.addEventListener('click', async () => { if (!await confirmBox('Remove passphrase', 'Protect the vault key with your Windows login (DPAPI) again? NETCOLLECT then opens without a passphrase.', 'Remove passphrase')) return;
+    try { JOB.vault = await api('/api/vault', { action: 'setpass', passphrase: '' }); again(); } catch (e) { toast(e.message, { kind: 'err' }); } });
+  $('#vLock', pg)?.addEventListener('click', async () => { JOB.vault = await api('/api/vault', { action: 'lock' }); again(); });
+  $('#vUnlock', pg)?.addEventListener('click', () => vaultUnlockDialog().then(again));
 }

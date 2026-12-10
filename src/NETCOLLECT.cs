@@ -36,15 +36,15 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyTitle("NETCOLLECT")]
 [assembly: System.Reflection.AssemblyProduct("NETCOLLECT")]
 [assembly: System.Reflection.AssemblyDescription("Read-only network collector and topology viewer")]
-[assembly: System.Reflection.AssemblyVersion("3.20.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("3.20.0.0")]
+[assembly: System.Reflection.AssemblyVersion("3.21.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("3.21.0.0")]
 
 namespace NetCollect
 {
     // ------------------------------------------------------------------ application / tray
     static class App
     {
-        public const string Version = "3.20.0";
+        public const string Version = "3.21.0";
         public static string ProgramDir, DataDir, Token, SshPath, SshVersion = "";
         public static int Port;
         public static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
@@ -99,6 +99,8 @@ namespace NetCollect
             catch (Exception e) { MessageBox.Show("Could not start the local web server: " + e.Message, "NETCOLLECT"); return; }
             File.WriteAllText(portFile, Port.ToString());
             Log.Info("Started v" + Version + " on 127.0.0.1:" + Port + "  data=" + DataDir + "  ssh=" + (SshPath ?? "NOT FOUND"));
+            Vault.Init();
+            ThreadPool.QueueUserWorkItem(delegate { try { Creds.Upgrade(); Vault.SealOldFiles(); } catch (Exception e) { Log.Error("vault upgrade: " + e.Message); } });
             Scheduler.Start();
             Scheduler.MigrateAutostart();
 
@@ -394,14 +396,14 @@ namespace NetCollect
             { "fortinet", new string[0] },
         };
         public static readonly Dictionary<string, string[]> Commands = new Dictionary<string, string[]> {
-            { "cisco", new[] { "show version", "show running-config", "show spanning-tree", "show spanning-tree detail", "show spanning-tree summary",
+            { "cisco", new[] { "show version", "show running-config", "show startup-config", "show spanning-tree", "show spanning-tree detail", "show spanning-tree summary",
                                "show lldp neighbors detail", "show cdp neighbors detail", "show etherchannel summary", "show interfaces status",
                                "show ip interface brief", "show ip route", "show interfaces", "show interfaces transceiver", "show clock", "show ntp status", "show switch",
                                "show ip ospf neighbor", "show ip bgp summary", "show standby brief", "show vrrp brief" } },
-            { "aruba", new[] { "show system", "show running-config", "show spanning-tree", "show spanning-tree detail", "show spanning-tree mst-config",
+            { "aruba", new[] { "show system", "show running-config", "show config", "show spanning-tree", "show spanning-tree detail", "show spanning-tree mst-config",
                                "show lldp info remote-device", "show trunks", "show interfaces brief", "show interfaces transceivers detail", "show ip route", "show time", "show ntp status", "show sntp", "show vsf", "show stacking",
                                "show ip ospf neighbor", "show vrrp" } },
-            { "arubacx", new[] { "show system", "show running-config", "show spanning-tree", "show spanning-tree detail", "show spanning-tree summary root",
+            { "arubacx", new[] { "show system", "show running-config", "show startup-config", "show spanning-tree", "show spanning-tree detail", "show spanning-tree summary root",
                                  "show spanning-tree mst-config", "show spanning-tree mst", "show spanning-tree inconsistent-ports", "show lldp neighbor-info",
                                  "show lldp neighbor-info detail", "show lacp aggregates", "show interface brief", "show interface", "show interface transceiver detail",
                                  "show ip interface brief", "show ip route", "show ip route all-vrfs", "show clock", "show ntp status", "show vsf", "show vsx status",
@@ -711,6 +713,9 @@ namespace NetCollect
         public readonly object Lk = new object();
         public string ResultFile = "";
         public bool Scheduled;
+        /// <summary>collect: every switch logs in at once; this limits how many run their commands at the same time ("Parallel sessions")</summary>
+        public SemaphoreSlim Gate;
+        public const int MaxLogins = 48;
 
         public void AddLog(string m)
         {
@@ -1065,6 +1070,7 @@ namespace NetCollect
         string vendor, prompt = "";
         bool legacy, telnet, telnetFallback;
         int userPrompts;   // how often the device asked for a username during login
+        bool gated;        // holds one of the job's command slots
         ICliSession s;
 
         public Collector(Job job, Dictionary<string, object> item, string user, string pw, string enablePw, bool legacy, string runDir, bool telnetFallback = false)
@@ -1111,7 +1117,7 @@ namespace NetCollect
                 "-o", kh,
                 "-o", "PubkeyAuthentication=no", "-o", "GSSAPIAuthentication=no",
                 "-o", batch ? "BatchMode=yes" : "PreferredAuthentications=keyboard-interactive,password",
-                "-o", "NumberOfPasswordPrompts=1", "-o", "ConnectTimeout=5",
+                "-o", "NumberOfPasswordPrompts=1", "-o", "ConnectTimeout=10",   // all switches connect at once - give slow ones time
                 "-o", "ServerAliveInterval=1", "-o", "ServerAliveCountMax=30" };
             if (legacy) a.AddRange(LegacyArgs());
             a.Add("-l"); a.Add("\"" + user.Replace("\"", "") + "\"");
@@ -1159,11 +1165,36 @@ namespace NetCollect
 
         void RunOnce()
         {
+            try { RunSession(); }
+            finally { if (gated) { gated = false; job.Gate.Release(); } }
+        }
+
+        /// <summary>logged in: wait for a free command slot. An Enter every 45 s keeps the switch's exec-timeout from closing the session.</summary>
+        void WaitForSlot(string hostname)
+        {
+            if (job.Gate == null || gated) return;
+            if (!job.Gate.Wait(0))
+            {
+                Status("logged in", "waiting in the queue for a free session");
+                job.AddLog(ip + " " + hostname + " \u203a logged in, waiting in the queue");
+                var w = Stopwatch.StartNew(); long last = 0;
+                while (!job.Gate.Wait(500))
+                {
+                    CheckCancel();
+                    if (s.Exited) throw new CollectFailed("ssh ended while waiting in the queue");
+                    if (w.ElapsedMilliseconds - last > 45000) { last = w.ElapsedMilliseconds; s.SendKey('\r'); Thread.Sleep(300); }
+                }
+            }
+            gated = true;
+        }
+
+        void RunSession()
+        {
             Status("connecting", telnet ? "telnet " + ip : "ssh " + user + "@" + ip);
             job.AddLog(ip + " \u203a " + (telnet ? "connecting with TELNET (unencrypted) - username only if the device asks" : "connecting as " + user) + " \u2026");
             if (telnet) NetCollect.Log.Warn(ip + ": telnet to port 23 (SSH failed, telnet fallback allowed for this site)");
             else NetCollect.Log.Info(ip + ": \"" + App.SshPath + "\" " + SshArgs());
-            using (s = telnet ? (ICliSession)new TelnetSession(ip, 23, 5000) : new PtySession(App.SshPath, SshArgs(), 1000, 60))
+            using (s = telnet ? (ICliSession)new TelnetSession(ip, 23, 10000) : new PtySession(App.SshPath, SshArgs(), 1000, 60))
             {
                 var lw = Stopwatch.StartNew();
                 Login();
@@ -1176,6 +1207,7 @@ namespace NetCollect
                 lock (job.Lk) item["vendor"] = vendor;
                 job.AddLog(ip + " " + hostname + " \u203a logged in " + (telnet ? "with telnet" + (userPrompts > 0 ? " as " + user : " (password only)") : "as " + user) + " (" + vendor + ", " + (loginMs / 1000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " s)" + (legacy ? " using legacy SSH algorithms" : ""));
                 foreach (string c in Profiles.Paging[vendor]) Run(c, 20000);
+                WaitForSlot(hostname);
 
                 string[] cmds = Profiles.Commands[vendor];
                 var sb = new StringBuilder();
@@ -1229,7 +1261,7 @@ namespace NetCollect
                 if (pw.Length >= 3) text = text.Replace(pw, "********");
                 if (enablePw.Length >= 3) text = text.Replace(enablePw, "********");
                 string file = Path.Combine(runDir, U.SafeName(hostname + "_" + ip) + ".txt");
-                File.WriteAllText(file, text, new UTF8Encoding(false));
+                Vault.WriteText(file, text);     // contains the running-config - sealed, see Vault
                 lock (job.Lk)
                 {
                     item["file"] = file;
@@ -1460,8 +1492,9 @@ namespace NetCollect
             Directory.CreateDirectory(runDir);
             job.ResultFile = runDir;
             job.Total = hosts.Count;
-            job.AddLog("Collecting from " + hosts.Count + " switch(es), " + parallel + " at a time. Output: " + runDir);
-            Jobs.Parallel(hosts, parallel, h => CollectOne(job, h, user, pw, enablePw, legacy, runDir, siteKey, telnetFallback), job);
+            job.Gate = new SemaphoreSlim(Math.Max(1, parallel));
+            job.AddLog("Collecting from " + hosts.Count + " switch(es): all log in at once, commands run on " + parallel + " at a time. Output: " + runDir);
+            Jobs.Parallel(hosts, Math.Max(parallel, Job.MaxLogins), h => CollectOne(job, h, user, pw, enablePw, legacy, runDir, siteKey, telnetFallback), job);
             WriteSummary(job, runDir);
         }
 
@@ -1483,9 +1516,10 @@ namespace NetCollect
             string runDir = Path.Combine(App.DataDir, "collected", U.SafeName(job.SiteName), DateTime.Now.ToString("yyyy-MM-dd_HHmmss"));
             Directory.CreateDirectory(runDir);
             job.ResultFile = runDir;
-            job.AddLog("Scan & collect: each switch is collected as soon as the scan finds it, " + parallel + " at a time. Output: " + runDir);
+            job.Gate = new SemaphoreSlim(Math.Max(1, parallel));
+            job.AddLog("Scan & collect: each switch logs in as soon as the scan finds it, commands run on " + parallel + " at a time. Output: " + runDir);
             var workers = new List<Thread>();
-            for (int w = 0; w < Math.Max(1, parallel); w++)
+            for (int w = 0; w < Math.Max(parallel, Job.MaxLogins); w++)
             {
                 var t = new Thread(delegate ()
                 {
@@ -1524,6 +1558,157 @@ namespace NetCollect
     // ------------------------------------------------------------------ credentials (Windows DPAPI, current user)
     /// <summary>Logins are stored encrypted with Windows DPAPI (CurrentUser scope) in %LOCALAPPDATA%\STP-Topology\credentials.json.
     /// Only this Windows user on this PC can decrypt them. They are never sent back to the web page.</summary>
+    // ------------------------------------------------------------------ local vault (logins, running-configs, collect output)
+    /// <summary>
+    /// Everything secret is sealed with one random 256-bit vault key: AES-256-CBC, then HMAC-SHA-512 over the result
+    /// (encrypt-then-MAC). Only symmetric cryptography is used, which is what is considered safe against quantum computers.
+    /// The vault key itself is wrapped either by Windows DPAPI (default; on a domain PC Windows also keeps an RSA-protected
+    /// backup of the DPAPI master key) or - when the user sets a passphrase - only by the passphrase (PBKDF2-HMAC-SHA-512),
+    /// so no asymmetric key is involved at all. Nothing here ever leaves the computer.
+    /// </summary>
+    static class Vault
+    {
+        static readonly object lk = new object();
+        static byte[] key;                                  // null while locked
+        static readonly byte[] DpEntropy = Encoding.UTF8.GetBytes("NETCOLLECT/vault/v1");
+        const int Iter = 310000;
+        static string KeyFile { get { return Path.Combine(Creds.LocalDir, "vault.key"); } }
+        static readonly byte[] Magic = { (byte)'N', (byte)'C', (byte)'V', 1 };
+
+        public static bool Unlocked { get { lock (lk) return key != null; } }
+        public static bool HasPassphrase { get { var d = Read(); return d != null && d.ContainsKey("pass"); } }
+
+        static Dictionary<string, object> Read()
+        {
+            try { return File.Exists(KeyFile) ? App.Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(KeyFile)) : null; }
+            catch (Exception e) { Log.Error("vault: " + e.Message); return null; }
+        }
+        static void Write(Dictionary<string, object> d)
+        {
+            Directory.CreateDirectory(Creds.LocalDir);
+            string tmp = KeyFile + ".tmp";
+            File.WriteAllText(tmp, App.Json.Serialize(d), new UTF8Encoding(false));
+            if (File.Exists(KeyFile)) File.Replace(tmp, KeyFile, KeyFile + ".bak"); else File.Move(tmp, KeyFile);
+        }
+        static byte[] Rnd(int n) { var b = new byte[n]; using (var r = new RNGCryptoServiceProvider()) r.GetBytes(b); return b; }
+        static byte[] PassKey(string pass, byte[] salt)
+        {
+            using (var kdf = new Rfc2898DeriveBytes(pass, salt, Iter, HashAlgorithmName.SHA512)) return kdf.GetBytes(32);
+        }
+
+        /// <summary>at start-up: open the vault with DPAPI, or create it. With a passphrase it stays locked until Unlock.</summary>
+        public static void Init()
+        {
+            lock (lk)
+            {
+                var d = Read();
+                if (d == null)
+                {
+                    key = Rnd(32);
+                    Write(U.D("v", 1, "created", DateTime.Now.ToString("s"), "dpapi", Convert.ToBase64String(ProtectedData.Protect(key, DpEntropy, DataProtectionScope.CurrentUser))));
+                    Log.Info("vault created (AES-256 + HMAC-SHA-512, key wrapped by Windows DPAPI)");
+                    return;
+                }
+                if (d.ContainsKey("dpapi"))
+                {
+                    try { key = ProtectedData.Unprotect(Convert.FromBase64String(U.S(d, "dpapi")), DpEntropy, DataProtectionScope.CurrentUser); }
+                    catch (Exception e) { Log.Error("vault: cannot open with this Windows account: " + e.Message); }
+                }
+            }
+        }
+        public static bool Unlock(string pass)
+        {
+            lock (lk)
+            {
+                var d = Read(); object po = null; if (d != null) d.TryGetValue("pass", out po); var p = po as Dictionary<string, object>;
+                if (p == null) return key != null;
+                try { key = Open(PassKey(pass, Convert.FromBase64String(U.S(p, "salt"))), Convert.FromBase64String(U.S(p, "key"))); Log.Info("vault unlocked"); return true; }
+                catch { Log.Info("vault: wrong passphrase"); return false; }
+            }
+        }
+        /// <summary>pass "" removes the passphrase again (key wrapped by DPAPI only)</summary>
+        public static void SetPassphrase(string pass)
+        {
+            lock (lk)
+            {
+                if (key == null) throw new Exception("the vault is locked");
+                var d = Read() ?? U.D("v", 1);
+                if (pass == "")
+                {
+                    d.Remove("pass");
+                    d["dpapi"] = Convert.ToBase64String(ProtectedData.Protect(key, DpEntropy, DataProtectionScope.CurrentUser));
+                    Log.Info("vault passphrase removed - key wrapped by Windows DPAPI");
+                }
+                else
+                {
+                    if (pass.Length < 12) throw new Exception("use at least 12 characters");
+                    byte[] salt = Rnd(32);
+                    d["pass"] = U.D("kdf", "PBKDF2-HMAC-SHA512", "iter", Iter, "salt", Convert.ToBase64String(salt), "key", Convert.ToBase64String(Seal(PassKey(pass, salt), key)));
+                    d.Remove("dpapi");
+                    Log.Info("vault passphrase set - key wrapped by the passphrase only");
+                }
+                Write(d);
+            }
+        }
+        public static void Lock() { lock (lk) { if (HasPassphrase && key != null) { Array.Clear(key, 0, key.Length); key = null; } } }
+
+        static void Keys(byte[] k, out byte[] enc, out byte[] mac)
+        {
+            using (var h = new HMACSHA512(k)) { enc = h.ComputeHash(Encoding.ASCII.GetBytes("enc")).Take(32).ToArray(); mac = h.ComputeHash(Encoding.ASCII.GetBytes("mac")); }
+        }
+        static byte[] Seal(byte[] k, byte[] plain)
+        {
+            byte[] enc, mac; Keys(k, out enc, out mac);
+            byte[] iv = Rnd(16), ct;
+            using (var a = Aes.Create()) { a.KeySize = 256; a.Mode = CipherMode.CBC; a.Padding = PaddingMode.PKCS7; a.Key = enc; a.IV = iv; using (var t = a.CreateEncryptor()) ct = t.TransformFinalBlock(plain, 0, plain.Length); }
+            var body = Magic.Concat(iv).Concat(ct).ToArray();
+            byte[] tag; using (var h = new HMACSHA512(mac)) tag = h.ComputeHash(body);
+            return body.Concat(tag).ToArray();
+        }
+        static byte[] Open(byte[] k, byte[] box)
+        {
+            if (box.Length < 4 + 16 + 16 + 64 || !box.Take(4).SequenceEqual(Magic)) throw new CryptographicException("not a vault item");
+            byte[] enc, mac; Keys(k, out enc, out mac);
+            byte[] tag; using (var h = new HMACSHA512(mac)) tag = h.ComputeHash(box, 0, box.Length - 64);
+            int diff = 0; for (int i = 0; i < 64; i++) diff |= tag[i] ^ box[box.Length - 64 + i];
+            if (diff != 0) throw new CryptographicException("vault item damaged or wrong key");
+            using (var a = Aes.Create()) { a.KeySize = 256; a.Mode = CipherMode.CBC; a.Padding = PaddingMode.PKCS7; a.Key = enc; a.IV = box.Skip(4).Take(16).ToArray(); using (var t = a.CreateDecryptor()) return t.TransformFinalBlock(box, 20, box.Length - 20 - 64); }
+        }
+        static byte[] K() { lock (lk) { if (key == null) throw new Exception("the vault is locked - unlock it with your passphrase"); return key; } }
+
+        public static byte[] SealBytes(byte[] plain) { return Seal(K(), plain); }
+        public static byte[] OpenBytes(byte[] box) { return Open(K(), box); }
+        public static bool IsSealed(byte[] b) { return b.Length >= 4 && b.Take(4).SequenceEqual(Magic); }
+        public static string SealString(string s) { return "nc2:" + Convert.ToBase64String(Seal(K(), Encoding.UTF8.GetBytes(s))); }
+        public static string OpenString(string s) { return Encoding.UTF8.GetString(Open(K(), Convert.FromBase64String(s.Substring(4)))); }
+
+        /// <summary>sealed text file (collect output, running-config); plain files from older versions are still read</summary>
+        public static void WriteText(string file, string text) { File.WriteAllBytes(file, SealBytes(Encoding.UTF8.GetBytes(text))); }
+        public static string ReadText(string file)
+        {
+            byte[] b = File.ReadAllBytes(file);
+            return IsSealed(b) ? Encoding.UTF8.GetString(OpenBytes(b)) : new UTF8Encoding(false).GetString(b).TrimStart('\uFEFF');
+        }
+
+        /// <summary>seals the plain files that older versions left (collect output, saved configs)</summary>
+        public static int SealOldFiles()
+        {
+            if (!Unlocked) return 0;
+            int n = 0;
+            foreach (var sub in new[] { "collected", "configs" })
+            {
+                string dir = Path.Combine(App.DataDir, sub); if (!Directory.Exists(dir)) continue;
+                foreach (var f in Directory.GetFiles(dir, "*.txt", SearchOption.AllDirectories))
+                {
+                    try { byte[] b = File.ReadAllBytes(f); if (IsSealed(b)) continue; File.WriteAllBytes(f, SealBytes(b.Length >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF ? b.Skip(3).ToArray() : b)); n++; }
+                    catch (Exception e) { Log.Error("seal " + f + ": " + e.Message); }
+                }
+            }
+            if (n > 0) Log.Info("vault: sealed " + n + " older collect/config files");
+            return n;
+        }
+    }
+
     static class Creds
     {
         public static readonly string LocalDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NETCOLLECT");
@@ -1540,6 +1725,7 @@ namespace NetCollect
         static string Unprotect(string b)
         {
             if (string.IsNullOrEmpty(b)) return "";
+            if (b.StartsWith("nc2:")) { try { return Vault.OpenString(b); } catch (Exception e) { Log.Error("login: " + e.Message); return ""; } }
             try { return Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(b), Entropy, DataProtectionScope.CurrentUser)); }
             catch { return ""; }
         }
@@ -1574,8 +1760,8 @@ namespace NetCollect
                 object old; d.TryGetValue(key, out old);
                 var o = old as Dictionary<string, object> ?? new Dictionary<string, object>();
                 o["user"] = user;
-                if (!(keepSecrets && pw == "")) o["pw"] = Protect(pw, Entropy);
-                if (!(keepSecrets && en == "")) o["en"] = Protect(en, Entropy);
+                if (!(keepSecrets && pw == "")) o["pw"] = pw == "" ? "" : Vault.SealString(pw);
+                if (!(keepSecrets && en == "")) o["en"] = en == "" ? "" : Vault.SealString(en);
                 o["updated"] = DateTime.Now.ToString("s");
                 d[key] = o;
                 Save(d);
@@ -1595,6 +1781,26 @@ namespace NetCollect
                 user = U.S(x, "user"); pw = Unprotect(U.S(x, "pw")); en = Unprotect(U.S(x, "en"));
                 return user != "" || pw != "";
             }
+        }
+        /// <summary>re-seals logins saved by older versions (DPAPI only) with the vault key</summary>
+        public static int Upgrade()
+        {
+            if (!Vault.Unlocked) return 0;
+            int n = 0;
+            lock (lk)
+            {
+                var d = Load();
+                foreach (var x in d.Values.OfType<Dictionary<string, object>>())
+                    foreach (var f in new[] { "pw", "en" })
+                    {
+                        string v = U.S(x, f);
+                        if (v == "" || v.StartsWith("nc2:")) continue;
+                        string plain = Unprotect(v); if (plain == "") continue;
+                        x[f] = Vault.SealString(plain); n++;
+                    }
+                if (n > 0) { Save(d); Log.Info("vault: re-sealed " + n + " saved passwords"); }
+            }
+            return n;
         }
         public static object List()
         {
@@ -1919,7 +2125,8 @@ namespace NetCollect
         {
             if (!Inside(file)) return 0;
             var rx = ips.Select(IpRx).ToList();
-            var all = File.ReadAllLines(file, Encoding.UTF8);
+            bool sealedFile = !csv && Vault.IsSealed(File.ReadAllBytes(file));
+            var all = sealedFile ? Vault.ReadText(file).Split('\n').Select(l => l.TrimEnd('\r')).ToArray() : File.ReadAllLines(file, Encoding.UTF8);
             var keepLines = new List<string>(); int n = 0;
             for (int i = 0; i < all.Length; i++)
             {
@@ -1928,6 +2135,7 @@ namespace NetCollect
             }
             if (n == 0) return 0;
             if (csv && keepLines.Count <= 1) File.Delete(file);
+            else if (sealedFile) Vault.WriteText(file, string.Join("\r\n", keepLines));
             else File.WriteAllLines(file, keepLines, new UTF8Encoding(csv));
             return n;
         }
@@ -2079,7 +2287,8 @@ namespace NetCollect
             lock (job.Lk) job.Items.AddRange(hosts);
             job.AddLog((scheduled ? "Scheduled" : "Collect all") + " run for site " + siteName + " (" + hosts.Count + " switches, saved logins)");
             job.Scheduled = true;
-            try { Collector.RunJob(job, hosts, "", "", "", U.B(o, "legacy"), Math.Max(1, U.I(o, "parallel", 6)), skey, stel); job.State = "done"; }
+            if (!Vault.Unlocked) { job.AddLog("Skipped: the vault is locked (passphrase not entered since NETCOLLECT started)"); job.State = "failed"; }
+            else try { Collector.RunJob(job, hosts, "", "", "", U.B(o, "legacy"), Math.Max(1, U.I(o, "parallel", 6)), skey, stel); job.State = "done"; }
             catch (Exception e) { job.AddLog("ERROR: " + e.Message); job.State = "failed"; }
             lock (lk)
             {
@@ -2264,6 +2473,38 @@ namespace NetCollect
                 if (method == "POST" && path != "/api/state" && body.Trim() != "") b = App.Json.Deserialize<Dictionary<string, object>>(body);
                 switch (path)
                 {
+                    case "/api/cfgstore":
+                        {
+                            // running-configs are kept next to the project, one file per device, never in the project file itself
+                            if (b == null) throw new Exception("missing body");
+                            string id = U.S(b, "id");
+                            if (!Regex.IsMatch(id, @"^[A-Za-z0-9\-]{8,64}$")) throw new Exception("invalid id");
+                            string dir = Path.Combine(App.DataDir, "configs"); Directory.CreateDirectory(dir);
+                            string file = Path.Combine(dir, id + ".txt");
+                            if (U.B(b, "remove")) { try { File.Delete(file); } catch { } HttpServer.SendJson(s, U.D("ok", true)); return; }
+                            if (b.ContainsKey("text"))
+                            {
+                                string text = U.S(b, "text"); if (text.Length > 8 * 1024 * 1024) throw new Exception("configuration too large");
+                                Vault.WriteText(file, text);
+                                HttpServer.SendJson(s, U.D("ok", true)); return;
+                            }
+                            HttpServer.SendJson(s, U.D("text", File.Exists(file) ? Vault.ReadText(file) : null));
+                            return;
+                        }
+                    case "/api/vault":
+                        {
+                            string act = b == null ? "" : U.S(b, "action");
+                            if (act == "unlock")
+                            {
+                                if (!Vault.Unlock(U.S(b, "passphrase"))) { HttpServer.SendJson(s, U.D("ok", false, "error", "Wrong passphrase")); return; }
+                                ThreadPool.QueueUserWorkItem(_ => { Creds.Upgrade(); Vault.SealOldFiles(); });
+                            }
+                            else if (act == "setpass") Vault.SetPassphrase(U.S(b, "passphrase"));
+                            else if (act == "lock") Vault.Lock();
+                            HttpServer.SendJson(s, U.D("ok", true, "unlocked", Vault.Unlocked, "passphrase", Vault.HasPassphrase,
+                                "cipher", "AES-256-CBC + HMAC-SHA-512", "kdf", Vault.HasPassphrase ? "PBKDF2-HMAC-SHA-512" : "Windows DPAPI"));
+                            return;
+                        }
                     case "/api/info":
                         HttpServer.SendJson(s, U.D("version", App.Version, "dataDir", App.DataDir, "programDir", App.ProgramDir, "ssh", App.SshPath,
                             "sshVersion", App.SshVersion, "conpty", Native.ConPtySupported(), "user", Environment.UserName, "machine", Environment.MachineName));
@@ -2295,6 +2536,7 @@ namespace NetCollect
                             if (App.SshPath == null) throw new Exception("Windows OpenSSH client (ssh.exe) not found. Add it under Settings > System > Optional features > OpenSSH Client.");
                             if (!Native.ConPtySupported()) throw new Exception("This Windows version has no pseudo console (needs Windows 10 1809 or newer).");
                             if (Jobs.AnyRunning("collect")) throw new Exception("a collection is already running");
+                            if (!Vault.Unlocked) throw new Exception("The vault is locked - unlock it with your passphrase first (Settings).");
                             string user = U.S(b, "username"), pw = U.S(b, "password"), loginKey = U.S(b, "loginKey").Trim(), en = U.S(b, "enable");
                             if (loginKey != "" && !Regex.IsMatch(loginKey, @"^site-[A-Za-z0-9\-]+$")) throw new Exception("invalid login key");
                             if (pw != "" && U.B(b, "save")) Creds.Set(loginKey, user, pw, en, false);
@@ -2322,6 +2564,7 @@ namespace NetCollect
                             if (App.SshPath == null) throw new Exception("Windows OpenSSH client (ssh.exe) not found. Add it under Settings > System > Optional features > OpenSSH Client.");
                             if (!Native.ConPtySupported()) throw new Exception("This Windows version has no pseudo console (needs Windows 10 1809 or newer).");
                             if (Jobs.AnyRunning("collect")) throw new Exception("a collection is already running");
+                            if (!Vault.Unlocked) throw new Exception("The vault is locked - unlock it with your passphrase first (Settings).");
                             string user = U.S(b, "username"), pw = U.S(b, "password"), loginKey = U.S(b, "loginKey").Trim();
                             if (loginKey != "" && !Regex.IsMatch(loginKey, @"^site-[A-Za-z0-9\-]+$")) throw new Exception("invalid login key");
                             if (pw != "" && U.B(b, "save")) Creds.Set(loginKey, user, pw, U.S(b, "enable"), false);
@@ -2492,7 +2735,7 @@ namespace NetCollect
             string root = Path.GetFullPath(Path.Combine(App.DataDir, "collected"));
             string full = Path.GetFullPath(Path.Combine(root, rel ?? ""));
             if (!full.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase) || !Directory.Exists(full)) throw new Exception("run not found");
-            return new DirectoryInfo(full).GetFiles("*.txt").Select(f => U.D("file", f.Name, "text", File.ReadAllText(f.FullName, Encoding.UTF8))).ToList();
+            return new DirectoryInfo(full).GetFiles("*.txt").Select(f => U.D("file", f.Name, "text", Vault.ReadText(f.FullName))).ToList();
         }
     }
 }

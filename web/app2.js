@@ -472,7 +472,7 @@ function drawTopo() {
     const stroke = isSel ? '#3fb6a8' : isRoot ? '#e3a83f' : S.rogue ? '#e5574f' : kind === 'firewall' ? '#c2566b' : kind === 'router' ? '#a07be0' : kind === 'ap' ? '#4c9be8' : S.stub ? '#5f6f80' : th.nodeStroke;
     N += nodeSvg(S, { I, isRoot, isSel, fill, stroke, th, instId: id });
   }
-  $('#glinks').innerHTML = groupOutlines(sws) + pairOutlines(sws) + L; $('#gend').innerHTML = EP + E; $('#gnodes').innerHTML = N;
+  $('#glinks').innerHTML = groupOutlines(sws) + pairOutlines(sws) + fhrpLines(sws) + L; $('#gend').innerHTML = EP + E; $('#gnodes').innerHTML = N;
   // legend
   const lg = $('#legend');
   if (lg) lg.innerHTML = `<span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="#3fb6a8" stroke-width="2.5"/></svg>Forwarding</span>
@@ -583,8 +583,8 @@ function renderPanel() {
   if (sel.type === 'link') return panelLink(el, P.links.find(l => l.id === sel.id));
 }
 /* panel sections: collapsible and re-orderable; order and open/closed state are remembered */
-const PANEL_SECTIONS = ['findings', 'details', 'stp', 'ifaces', 'ports', 'l3', 'lldp'];
-const SEC_COLOR = { findings: '#e5574f', details: '#6b8db5', stp: '#e3a83f', ports: '#3fb6a8', ifaces: '#4c9be8', l3: '#a07be0', lldp: '#4fbf73' };
+const PANEL_SECTIONS = ['findings', 'details', 'config', 'stp', 'ifaces', 'ports', 'l3', 'lldp'];
+const SEC_COLOR = { config: '#8fa4bd', findings: '#e5574f', details: '#6b8db5', stp: '#e3a83f', ports: '#3fb6a8', ifaces: '#4c9be8', l3: '#a07be0', lldp: '#4fbf73' };
 function panelOrder() {
   let o = setting('panelOrder', []);
   // v3: Interfaces moved above Spanning-tree ports
@@ -601,6 +601,10 @@ function deviceActions(sw) {
   const acts = [];
   if (sw.ip) acts.push({ key: 'ssh', label: 'SSH', cls: 'primary', title: 'Open an SSH session (also: double-click)', fn: () => openSsh(sw) });
   if (APP && sw.ip && (!sw.kind || sw.kind === 'switch')) acts.push({ key: 'collect', label: 'Collect now', title: 'Read this switch again (read-only)', fn: () => { const keep = P.activeSiteId; P.activeSiteId = sw.siteId; startCollect([sw]); P.activeSiteId = keep; } });
+  if (sw.data?.cfgId) {
+    acts.push({ key: 'cfgview', label: 'Show running-config', title: 'The configuration collected from the switch (kept encrypted on this PC)', fn: () => showConfig(sw) });
+    acts.push({ key: 'cfgdl', label: 'Download running-config', fn: () => downloadConfig(sw) });
+  }
   acts.push({ key: 'cable', label: 'Cable from here', fn: () => { ui.linkMode = true; ui.linkFrom = sw.id; if (ui.tab !== 'topology') ui.tab = 'topology'; render(); } });
   acts.push({ key: 'remove', label: 'Remove', cls: 'danger', fn: () => deleteSwitch(sw.id) });
   return acts;
@@ -678,6 +682,7 @@ function panelSwitch(el, sw) {
   const bad = ifBad(sw);
   S.ifaces = ifList(sw).length ? secHtml('ifaces', 'ifaces', 'Interfaces', `${bad.length ? `<span class="badge ${bad.some(o => o.sev === 'crit') ? 'crit' : 'warn'}">${bad.length} need attention</span>` : '<span class="badge ok">no issues</span>'} <label class="chk" style="text-transform:none;letter-spacing:0;font-weight:400"><input type="checkbox" id="allIfs" ${ui.allIfs ? 'checked' : ''}>include down</label>`, ifacePanelHtml(sw), true) : '';
   const l3k = d?.l3?.isL3 ? 'l3' : 'l3-mgmt';
+  S.config = d?.cfgInfo ? secHtml('config', 'config', 'Configuration', cfgBadge(sw), cfgPanelHtml(sw)) : '';
   S.l3 = d?.l3 && (d.l3.ifs.length || d.l3.routes.length || d.l3.defaultGw) ? secHtml('l3', l3k, 'Layer 3', d.l3.isL3 ? '<span class="badge info">routing</span>' : '<span class="badge">management only</span>', `
       <div class="kv"><div>IP routing</div><div>${d.l3.routing ? 'enabled' : 'not enabled in config'}</div><div>Default gateway</div><div class="mono">${esc(d.l3.defaultGw || '–')}</div></div>
       ${d.l3.ifs.length ? `<div class="twrap"><table class="ptbl"><tr><th>Interface</th><th>IP address</th><th>Name</th></tr>${d.l3.ifs.map(x => `<tr><td class="mono">${esc(x.name)}</td><td class="mono">${esc(x.ip)}</td><td class="wrap">${esc(x.vname || '')}</td></tr>`).join('')}</table></div>` : ''}
@@ -695,6 +700,7 @@ function panelSwitch(el, sw) {
   </div>`;
   const acts = deviceActions(sw);
   $$('[data-act]', el).forEach(b => b.onclick = () => acts[+b.dataset.act].fn());
+  bindCfgPanel(el, sw);
   $$('[data-f]', el).forEach(inp => inp.onchange = () => {
     const f = inp.dataset.f; if (f === 'ip') { if (!setIpByHand(sw, inp.value)) { inp.value = sw.ip || ''; return; } } else sw[f] = inp.value.trim();
     if (f === 'siteId') { P.links = P.links.filter(l => l.a.sw !== sw.id && l.b.sw !== sw.id); ui.sel = null; toast('Moved to ' + esc(P.sites.find(s => s.id === sw.siteId).name) + ' (its cables were removed).'); save(); return render(); }
@@ -1016,3 +1022,132 @@ document.addEventListener('dblclick', e => {
 // tables appear in many places (and lazily): add the grips whenever new tables show up
 new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) if (n.nodeType === 1) { if (n.matches?.('table.ptbl, table.t')) colApply(n); else if (n.querySelector?.('table.ptbl, table.t')) colGrips(n); } })
   .observe(document.body, { childList: true, subtree: true });
+
+/* ============================== running-config / startup-config ============================== */
+// The config text is never part of the project file: the desktop program keeps it encrypted (vault) in
+// <data>\configs\<id>.txt, the browser version keeps it in memory only.
+const CFGMEM = new Map();
+const cfgStore = {
+  put(id, text) { if (!id || text == null) return; if (APP) return api('/api/cfgstore', { id, text }).catch(e => toast('Could not store the running-config: ' + e.message, { kind: 'err' })); CFGMEM.set(id, text); },
+  async get(id) { if (!id) return null; if (APP) { try { return (await api('/api/cfgstore', { id })).text; } catch (e) { toast(e.message, { kind: 'err' }); return null; } } return CFGMEM.get(id) ?? null; },
+  drop(id) { if (!id) return; if (APP) api('/api/cfgstore', { id, remove: true }).catch(() => { }); CFGMEM.delete(id); },
+};
+/** on import: move the config text out of the parsed data into the store */
+function cfgKeep(sw, d) {
+  if (d.cfgText != null) {
+    const old = sw.data?.cfgId;
+    d.cfgId = newUuid(); d.cfgAt = new Date().toISOString(); d.cfgLines = d.cfgText.split('\n').length;
+    cfgStore.put(d.cfgId, d.cfgText);
+    if (d.startText != null) cfgStore.put(d.cfgId + '-s', d.startText);
+    if (old && old !== d.cfgId) { cfgStore.drop(old); cfgStore.drop(old + '-s'); }
+  }
+  delete d.cfgText; delete d.startText;
+}
+/** saved state: 'same' | 'diff' | 'unknown' | '' (nothing collected) */
+function cfgState(sw) {
+  const c = sw.data?.cfgDiff; if (!sw.data?.cfgId && !c) return '';
+  return !c || !c.checked ? 'unknown' : c.same ? 'same' : 'diff';
+}
+const unsavedSw = (sid = site().id) => siteSw(sid).filter(s => cfgState(s) === 'diff');
+function cfgBadge(sw) {
+  const st = cfgState(sw);
+  return st === 'diff' ? '<span class="badge crit" title="The running-config differs from the startup-config – changes are lost at the next reboot">NOT SAVED</span>'
+    : st === 'same' ? '<span class="badge ok" title="running-config = startup-config">saved</span>' : st === 'unknown' ? '<span class="badge" title="The saved configuration could not be compared">not checked</span>' : '';
+}
+const saveCmd = sw => sw.vendor === 'cisco' ? 'copy running-config startup-config' : sw.vendor === 'fortinet' ? '(FortiSwitch saves automatically)' : 'write memory';
+function cfgPanelHtml(sw) {
+  const d = sw.data, i = d.cfgInfo || {}, c = d.cfgDiff, st = cfgState(sw);
+  const row = (k, v) => v ? `<div>${k}</div><div>${v}</div>` : '';
+  const list = a => (a || []).map(x => `<span class="mono">${esc(x)}</span>`).join(', ');
+  const onoff = (v, okOn) => v == null ? '' : v ? `<span style="color:${okOn ? 'var(--green)' : 'var(--amber)'}">on</span>` : `<span style="color:${okOn ? 'var(--amber)' : 'var(--green)'}">off</span>`;
+  return `${st === 'diff' ? `<div style="border:1px solid var(--red);border-radius:8px;padding:8px 10px;margin-bottom:8px">
+      <b style="color:var(--red)">Running-config is not saved.</b> ${c.nRun} line(s) only in the running-config, ${c.nStart} only in the startup-config.
+      The running changes are lost at the next reboot. Save on the switch with <span class="mono">${esc(saveCmd(sw))}</span> <span class="muted">(NETCOLLECT never does this itself)</span>.
+      <div style="margin-top:6px"><button class="btn sm" data-cfgdiff>Show differences</button></div></div>`
+    : st === 'same' ? `<div class="muted" style="margin-bottom:6px">✓ Running-config and startup-config are the same.</div>`
+    : st === 'unknown' ? `<div class="muted" style="margin-bottom:6px">Saved configuration not compared${c?.reason ? ': ' + esc(c.reason) : ' (collected by an older version – collect again)'}.</div>` : ''}
+    <div class="kv">
+      ${row('Collected', d.cfgAt ? esc(new Date(d.cfgAt).toLocaleString()) + (d.cfgLines ? ` · ${d.cfgLines} lines` : '') : '')}
+      ${row('Contact', esc(i.contact || ''))}${row('Time zone', esc(i.timezone || ''))}
+      ${row('NTP', list(i.ntp))}${row('DNS', list(i.dns) + (i.domain ? ` <span class="muted">${esc(i.domain)}</span>` : ''))}
+      ${row('Syslog', list(i.syslog))}${row('AAA', list(i.aaa))}
+      ${row('SNMP', (i.snmp || []).join(', '))}${row('Local users', i.users ? String(i.users) : '')}
+      ${row('SSH', onoff(i.ssh, true))}${row('Telnet', onoff(i.telnet, false))}${row('Web UI', onoff(i.web, false))}
+      ${row('VLANs', i.vlans ? String(i.vlans) : '')}${row('Banner', i.banner ? 'yes' : '')}${row('Mgmt VLAN', esc(i.mgmtVlan || ''))}
+    </div>
+    ${d.cfgId ? `<div class="row" style="margin-top:8px;gap:6px"><button class="btn sm" data-cfgview>View running-config</button><button class="btn sm" data-cfgdl>Download</button>${d.cfgDiff?.checked ? '<button class="btn sm" data-cfgstart>View startup-config</button>' : ''}</div>` : ''}`;
+}
+function bindCfgPanel(root, sw) {
+  root.querySelector('[data-cfgview]')?.addEventListener('click', () => showConfig(sw));
+  root.querySelector('[data-cfgdl]')?.addEventListener('click', () => downloadConfig(sw));
+  root.querySelector('[data-cfgstart]')?.addEventListener('click', () => showConfig(sw, true));
+  root.querySelector('[data-cfgdiff]')?.addEventListener('click', () => showCfgDiff(sw));
+}
+// passwords, keys and communities are hidden unless "Show secrets" is ticked: after the keyword, skip the
+// encryption-type words (7, 5, plaintext, sha1 …) and the ProVision account word (manager / operator), mask the value
+const SEC_KW = /^(password|secret|key|community|psk|pre-shared-key|passphrase|auth-key|authentication-key|key-string|priv|auth|md5|ciphertext|plaintext)$/i;
+const SEC_TYPE = /^(\d{1,3}|plaintext|ciphertext|sha\d*|md5|encrypted|hidden|aes(-?\d+)?|des|3des|hmac-\S+|level|0x)$/i;
+function maskLine(l) {
+  const lead = l.match(/^\s*/)[0]; const t = l.trim().split(/\s+/);
+  if (!t[0] || /^(description|name|alias|banner|#|!|;)/i.test(t[0]) || /^(interface|vlan)$/i.test(t[0])) return l;
+  // Cisco: snmp-server host <ip> [traps|informs] [version 1|2c|3 auth|noauth|priv] <community> …
+  if (/^snmp-server$/i.test(t[0]) && /^host$/i.test(t[1] || '') && !/\bcommunity\b/i.test(l)) {
+    let j = 3; while (/^(traps|informs|vrf)$/i.test(t[j] || '')) j += /^vrf$/i.test(t[j]) ? 2 : 1;
+    if (/^version$/i.test(t[j] || '')) j += /^3$/.test(t[j + 1] || '') ? 3 : 2;
+    if (t[j]) { t[j] = '********'; return lead + t.join(' '); }
+  }
+  let hit = false;
+  for (let i = 0; i < t.length; i++) {
+    const w = t[i].replace(/"/g, '');
+    if (!SEC_KW.test(w)) continue;
+    if (/^(auth|priv)$/i.test(w) && !SEC_TYPE.test(t[i + 1] || '')) continue;      // only snmpv3 "auth sha <pw>"
+    let j = i + 1;
+    if (/^password$/i.test(w) && /^(manager|operator|port-access)$/i.test(t[j] || '')) { j++; while (j < t.length && !SEC_TYPE.test(t[j])) j++; }
+    while (j < t.length && SEC_TYPE.test(t[j]) && j < t.length - 1) j++;
+    if (j >= t.length || (SEC_KW.test(t[j]) && j < t.length - 1)) continue;
+    if (/^"/.test(t[j]) && !/^".*"$/.test(t[j])) { let k = j; while (k < t.length - 1 && !/"$/.test(t[k])) k++; t.splice(j, k - j + 1, '********'); }   // "quoted value"
+    else t[j] = '********';
+    hit = true; i = j;
+  }
+  return hit ? lead + t.join(' ') : l;
+}
+const maskCfg = t => t.split('\n').map(maskLine).join('\n');
+async function showConfig(sw, startup) {
+  const id = sw.data?.cfgId; if (!id) return;
+  const text = await cfgStore.get(startup ? id + '-s' : id);
+  if (text == null) { toast(`The ${startup ? 'startup' : 'running'}-config of ${sw.hostname} is not on this PC (collect again).`, { kind: 'err' }); return; }
+  let showSecrets = false, q = '';
+  const m = modal({ title: `${sw.hostname} – ${startup ? 'startup-config (saved)' : 'running-config (active)'}`, width: 980, body: `
+    <div class="row" style="gap:8px;margin-bottom:8px"><input type="search" id="cfgQ" placeholder="Search…" style="width:260px"><span class="muted" id="cfgN"></span>
+      <label class="chk" style="margin-left:auto"><input type="checkbox" id="cfgSec"> Show secrets</label></div>
+    <pre id="cfgPre" class="mono" style="max-height:62vh;overflow:auto;margin:0;padding:10px;background:var(--bg);border:1px solid var(--line);border-radius:8px;font-size:12px;line-height:1.45;white-space:pre"></pre>`,
+    buttons: [{ label: 'Download', onClick: () => { downloadConfig(sw, startup); return false; } }, { label: 'Close', cls: 'primary' }] });
+  const pre = m.el.querySelector('#cfgPre');
+  const draw = () => {
+    const t = showSecrets ? text : maskCfg(text);
+    if (!q) { pre.textContent = t; m.el.querySelector('#cfgN').textContent = t.split('\n').length + ' lines'; return; }
+    const ql = q.toLowerCase(); let n = 0;
+    pre.innerHTML = t.split('\n').map(l => { const hit = l.toLowerCase().includes(ql); if (hit) n++; return hit ? `<mark>${esc(l)}</mark>` : esc(l); }).join('\n');
+    m.el.querySelector('#cfgN').textContent = n + ' matching line(s)';
+    pre.querySelector('mark')?.scrollIntoView({ block: 'center' });
+  };
+  m.el.querySelector('#cfgQ').oninput = e => { q = e.target.value.trim(); draw(); };
+  m.el.querySelector('#cfgSec').onchange = e => { showSecrets = e.target.checked; draw(); };
+  draw();
+}
+async function downloadConfig(sw, startup) {
+  const id = sw.data?.cfgId; if (!id) return;
+  const text = await cfgStore.get(startup ? id + '-s' : id); if (text == null) { toast('Not on this PC – collect again.', { kind: 'err' }); return; }
+  const day = (sw.data.cfgAt || new Date().toISOString()).slice(0, 10);
+  download(`${(sw.hostname || sw.ip || 'switch').replace(/[^\w.\-]+/g, '_')}_${startup ? 'startup' : 'running'}-config_${day}.txt`, text);
+  toast('Downloaded as a normal (unencrypted) text file – it contains the switch configuration with its secrets.');
+}
+function showCfgDiff(sw) {
+  const c = sw.data?.cfgDiff; if (!c?.checked) return;
+  const lines = [...c.onlyRun.map(l => ['+', l]), ...c.onlyStart.map(l => ['−', l])];
+  modal({ title: `${sw.hostname} – running-config vs startup-config`, width: 900, body: `
+    <p style="margin-top:0"><b style="color:var(--green)">+</b> only in the running-config (active now, lost at reboot) · <b style="color:var(--red)">−</b> only in the startup-config (comes back at reboot).
+    Indented lines show their block as <span class="mono">block › line</span>.</p>
+    <pre class="mono" style="max-height:60vh;overflow:auto;margin:0;padding:10px;background:var(--bg);border:1px solid var(--line);border-radius:8px;font-size:12px">${lines.map(([k, l]) => `<span style="color:${k === '+' ? 'var(--green)' : 'var(--red)'}">${k} ${esc(maskCfg(l))}</span>`).join('\n') || 'no differences'}${c.nRun + c.nStart > lines.length ? `\n… ${c.nRun + c.nStart - lines.length} more` : ''}</pre>
+    <p class="muted">Save on the switch with <span class="mono">${esc(saveCmd(sw))}</span> once the running changes are wanted. NETCOLLECT only reads – it never saves or changes anything.</p>` });
+}

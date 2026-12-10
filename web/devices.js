@@ -253,7 +253,7 @@ function bulkEditDialog(list) {
 function bulkLoginDialog(list) {
   const withIp = list.filter(s => s.ip);
   if (!withIp.length) return toast('None of the selected devices has an IP address.', { err: true });
-  modal({ title: `Login for ${withIp.length} devices`, body: `<p class="muted" style="margin-top:0">This login is saved for each selected device (encrypted with Windows DPAPI) and used instead of the default login.</p>
+  modal({ title: `Login for ${withIp.length} devices`, body: `<p class="muted" style="margin-top:0">This login is saved for each selected device (encrypted in the local vault) and used instead of the default login.</p>
     <div class="form"><label>Username</label><input type="text" id="blUser" autocomplete="off"><label>Password</label><input type="password" id="blPw" autocomplete="new-password"><label>Enable password</label><input type="password" id="blEn" placeholder="optional" autocomplete="new-password"></div>`,
     buttons: [{ label: 'Remove saved logins', cls: 'danger', onClick: async () => { for (const s of withIp) { try { JOB.creds = await api('/api/creds', { key: s.ip, remove: true }); } catch (e) { } } toast('Saved logins removed – the default login is used.'); refreshAfterCreds(); } },
       { label: 'Cancel' }, { label: 'Save', cls: 'primary', onClick: bg => {

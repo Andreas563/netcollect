@@ -40,14 +40,29 @@ function l3Model(sid = site().id) {
     sn.multi = new Set(sn.gws.map(g => g.S.id)).size > 1;
     sn.noFhrp = sn.multi && !sn.fhrp.length;
   }
-  const vips = new Set(list.flatMap(sn => sn.fhrp.map(f => f.vip)).filter(Boolean));
-  const dupIps = Object.entries(ipOwners).filter(([k, o]) => new Set(o.map(x => x.S.id)).size > 1 && !vips.has(k.split('|')[0])).map(([k, o]) => ({ ip: k.split('|')[0], vrf: k.split('|')[1], owners: o }));   // a VRRP owner's real IP = the virtual IP is fine
+  // not a duplicate: a virtual IP (configured, or reported by show vrrp / show standby on any of the switches), or an
+  // address on interfaces that run VRRP / HSRP / active-gateway on every switch that has it (the owner's IP is the VIP)
+  const vips = new Set([...list.flatMap(sn => sn.fhrp.map(f => f.vip)), ...sws.flatMap(S => (S.data.l3.fhrpState || []).map(f => f.vip))].filter(Boolean));
+  const dupIps = Object.entries(ipOwners).filter(([k, o]) => new Set(o.map(x => x.S.id)).size > 1 && !vips.has(k.split('|')[0]) && !o.every(x => (x.x.fhrp || []).length)
+    && !o.every((x, i) => i === 0 || x.S.id === o[0].S.id || (typeof sameDevice === 'function' && sameDevice(x.S, o[0].S)))).map(([k, o]) => ({ ip: k.split('|')[0], vrf: k.split('|')[1], owners: o }));   // a VRRP owner's real IP = the virtual IP is fine
   const ospf = sws.filter(S => S.data.l3.ospf || (S.data.l3.ospfNbrs || []).length);
   const bgp = sws.filter(S => S.data.l3.bgp || (S.data.l3.bgpNbrs || []).length);
   const ospfBad = ospf.flatMap(S => (S.data.l3.ospfNbrs || []).filter(n => !/FULL/.test(n.state) && !(n.state === '2WAY' && /DROTHER/i.test(n.role))).map(n => ({ S, n })));
   const bgpBad = bgp.flatMap(S => (S.data.l3.bgpNbrs || []).filter(n => n.state !== 'Established').map(n => ({ S, n })));
   const vrfs = [...new Set(sws.flatMap(S => [...(S.data.l3.vrfs || []), ...(S.data.l3.ifs || []).map(x => x.vrf).filter(Boolean)]))];
-  return { sws, skipped, subnets: list, dupIps, ospf, bgp, ospfBad, bgpBad, vrfs };
+  // switches that run gateway redundancy together: same subnet, VRRP / HSRP / active-gateway on both
+  const partners = {};
+  for (const sn of list) {
+    const ids = [...new Set(sn.gws.filter(g => (g.x.fhrp || []).length || sn.fhrp.some(f => f.S === g.S)).map(g => g.S.id))];
+    if (ids.length < 2) continue;
+    for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) {
+      const k = [ids[i], ids[j]].sort().join('|'); const p = (partners[k] ||= { a: swById(ids[i]), b: swById(ids[j]), types: new Set(), subnets: [] });
+      sn.fhrp.forEach(f => p.types.add(f.type)); p.subnets.push(sn.net + (sn.fhrp.find(f => f.vip)?.vip ? ' → ' + sn.fhrp.find(f => f.vip).vip : ''));
+    }
+  }
+  // switches collected through a virtual IP: the address moves with the active router, so the next collect may reach the other switch
+  const viaVip = siteSw(sid).filter(S => S.ip && vips.has(S.ip) && !(S.data?.l3?.ifs || []).some(x => cidrNet(x.ip)?.ip === S.ip && !(x.fhrp || []).some(f => f.vip === S.ip)));
+  return { sws, skipped, subnets: list, dupIps, ospf, bgp, ospfBad, bgpBad, vrfs, partners: Object.values(partners), viaVip };
 }
 
 function renderL3(pg) {
@@ -73,6 +88,11 @@ function renderL3(pg) {
       ${M.dupIps.length ? `<div class="kpi" style="border-top-color:var(--red)"><div class="l">Duplicate IPs</div><div class="v" style="color:var(--red)">${M.dupIps.length}</div><div class="s">same IP on 2+ switches</div></div>` : ''}
     </div>
     <div class="row" style="margin:10px 0"><input type="search" id="l3Filter" placeholder="Filter subnet, IP, VLAN, switch, VRF…" value="${esc(ui.l3filter || '')}" style="width:320px"><span class="muted">${subs.length} of ${M.subnets.length} subnets</span></div>
+    ${M.partners.length ? `<h3 class="tch">Gateway redundancy partners <span class="muted" style="font-weight:400">(dashed purple line on the drawing)</span></h3>
+    <div class="tbl-wrap"><table class="t"><thead><tr><th>Switch</th><th>Switch</th><th>Protocol</th><th>Subnets → virtual IP</th></tr></thead><tbody>
+    ${M.partners.map(p => `<tr><td>${swLink(p.a)}</td><td>${swLink(p.b)}</td><td>${[...p.types].map(t => badge(t, 'info')).join(' ')}</td><td class="mono">${p.subnets.map(esc).join('<br>')}</td></tr>`).join('')}
+    </tbody></table></div>` : ''}
+    ${M.viaVip.length ? `<div style="margin:10px 0;padding:8px 12px;border:1px solid var(--amber);border-radius:8px;color:var(--amber)">${M.viaVip.map(S => swLink(S)).join(', ')} ${M.viaVip.length > 1 ? 'were' : 'was'} collected through a virtual (VRRP/HSRP) IP. That address moves to the other switch on fail-over – set the switch's own IP (Collect page).</div>` : ''}
     <h3 class="tch">Subnets and their gateways</h3>
     <div class="tbl-wrap"><table class="t"><thead><tr><th>Subnet</th>${M.vrfs.length ? '<th>VRF</th>' : ''}<th>VLAN / interface</th><th>Gateway(s)</th><th>Redundancy</th><th>DHCP relay</th><th>Notes</th></tr></thead><tbody>
     ${subs.map(sn => `<tr><td class="mono">${esc(sn.net)}</td>${M.vrfs.length ? `<td>${esc(sn.vrf || 'default')}</td>` : ''}<td>${sn.names.map(esc).join(', ')}</td>

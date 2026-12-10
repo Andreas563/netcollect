@@ -42,6 +42,8 @@ function renderSwitches(pg) {
     ...(APP ? [{ k: 'pg', h: 'Ping', v: s => s.ip && PING[s.ip] ? PING[s.ip].ms : null, html: s => { const p = s.ip && PING[s.ip]; return !p ? '' : p.ms >= 0 ? `<span class="flag ok">${p.ms} ms</span>` : '<span class="flag crit">no reply</span>'; } }] : []),
     { k: 'ck', h: 'Clock deviation', v: s => s.data?.time?.driftSec ?? null, html: s => { const d = driftInfo(s); return !d ? '' : `<span class="flag ${d.bad ? 'crit' : d.warn ? 'warn' : 'ok'}">${d.bad ? '⚑ ' : ''}${d.sec > 0 ? '+' : d.sec < 0 ? '−' : '±'}${fmtSec(d.sec).trim()}</span>`; } },
     { k: 'ntp', h: 'NTP', v: s => s.data?.time?.ntp?.synced, html: s => { const n = s.data?.time?.ntp; if (!n) return ''; return !n.servers?.length ? '<span class="flag warn">none</span>' : n.synced === true ? '<span class="flag ok">synced</span>' : n.synced === false ? '<span class="flag warn">not synced</span>' : '<span class="dim">configured</span>'; } },
+    { k: 'cf', h: 'Config', v: s => ({ diff: 0, unknown: 1, same: 2, '': 3 })[cfgState(s)], html: s => { const st = cfgState(s); if (!st) return '';
+      return `${st === 'diff' ? '<a href="#" data-cfgdiff="' + s.id + '"><span class="flag crit" title="running-config ≠ startup-config: write memory">⚑ not saved</span></a>' : st === 'same' ? '<span class="flag ok">saved</span>' : '<span class="flag">not checked</span>'}${s.data?.cfgId ? ` <a href="#" data-cfgv="${s.id}" title="View running-config">view</a> · <a href="#" data-cfgd="${s.id}" title="Download running-config">⤓</a>` : ''}`; } },
     { k: 'c', h: 'Collected', v: s => s.data?.collected || s.importedAt || '', html: s => esc((s.data?.collected || s.importedAt || '').slice(0, 16).replace('T', ' ')) },
     { k: 'a', h: '', v: () => '', html: s => `<a href="#" data-goto="${s.id}" title="Show on topology">◎</a> &nbsp;<a href="#" data-del="${s.id}" title="Remove" style="color:var(--red)">✕</a>` },
   ];
@@ -67,6 +69,9 @@ function renderSwitches(pg) {
   syncBar();
   $('#swFilter').oninput = e => { ui.filter = e.target.value; renderSwitches(pg); const f = $('#swFilter'); f.focus(); f.setSelectionRange(f.value.length, f.value.length); };
   $$('[data-f]', pg).forEach(inp => inp.onchange = () => { const s = swById(inp.dataset.id); if (inp.dataset.f === 'ip') { if (!setIpByHand(s, inp.value)) { inp.value = s.ip || ''; return; } } else s[inp.dataset.f] = inp.value.trim(); if (inp.dataset.f === 'ip' || inp.dataset.f === 'vendor') { if (s.stub && s.ip) { /* keep stub until collected */ } } save(); renderSites(); });
+  $$('[data-cfgv]', pg).forEach(a => a.onclick = e => { e.preventDefault(); showConfig(swById(a.dataset.cfgv)); });
+  $$('[data-cfgd]', pg).forEach(a => a.onclick = e => { e.preventDefault(); downloadConfig(swById(a.dataset.cfgd)); });
+  $$('[data-cfgdiff]', pg).forEach(a => a.onclick = e => { e.preventDefault(); showCfgDiff(swById(a.dataset.cfgdiff)); });
   $$('[data-del]', pg).forEach(a => a.onclick = e => { e.preventDefault(); deleteSwitch(a.dataset.del).then(() => {}); });
   $$('[data-login]', pg).forEach(a => a.onclick = e => { e.preventDefault(); loginDialog(swById(a.dataset.login), () => renderSwitches(pg)); });
   $('#bulkAdd').onclick = () => modal({ title: 'Paste switches', width: 640, body: `<p class="muted" style="margin-top:0">One per line: <code>hostname, ip, vendor</code> (vendor: cisco, aruba, arubacx, fortinet). Columns may also be separated by tabs or semicolons – pasting from Excel works.</p><textarea id="bulkTa" rows="12" placeholder="SW-CORE-01, 10.10.0.1, arubacx&#10;SW-ACC-01, 10.10.0.11, aruba"></textarea>`,

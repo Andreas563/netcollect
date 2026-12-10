@@ -67,7 +67,11 @@ Spanning tree, LLDP, interfaces, time/NTP and reachability. Everything stays on 
 - **Access points** are drawn as small icons; tick AP columns (name, IP, model, switch port) to show text.
 - **Scan results** pick up the vendor and name found when a switch is collected.
 - **🔑 Credentials** (top right): every saved login with its username, whether a password and an enable password are saved, when it last changed, and which devices use it. You can edit, delete, or add a login for several devices at once.
-- **Per-device logins**, encrypted with Windows DPAPI. Double-click a device to open an SSH session (Windows Terminal or SecureCRT).
+- **Running-config vs startup-config**: every collect also reads the saved configuration (`show startup-config`, ProVision `show config`) and compares it with the running-config. A switch whose running changes are not saved is flagged everywhere: **NOT SAVED** tag on the drawing, Insights (with the save command to run by hand), the device panel (with the differences) and the Devices list. NETCOLLECT never saves anything itself.
+- **Running-config per switch**: view it (search, secrets hidden unless you tick *Show secrets*) or download it from the right-click menu, the device panel or the Devices list. The device panel's *Configuration* section shows what was read from it: contact, time zone, NTP, DNS, syslog, RADIUS/TACACS servers, SNMP versions, SSH/telnet/web, VLANs.
+- **VRRP / HSRP / active-gateway partners** are drawn as a dashed purple arc between the switches that share a gateway (toggle under badges) and listed on the Layer 3 page. Addresses that belong to gateway redundancy are not reported as duplicate IPs, and a switch collected through a virtual IP is flagged.
+- **Faster collect**: all switches connect and log in at once (10 s connect timeout); a switch that has logged in waits in a queue, and only *Parallel sessions* switches run their commands at the same time.
+- **Per-device logins**, encrypted in the local vault. Double-click a device to open an SSH session (Windows Terminal or SecureCRT).
 - Supports **legacy SSH algorithms** (diffie-hellman-group1/14-sha1, hmac-sha1/md5) for older switches.
 
 ## Install
@@ -78,7 +82,7 @@ Download **`NETCOLLECT-Setup-<version>.exe`** from [Releases](../../releases) an
 |---|---|
 | Program | `%LOCALAPPDATA%\Programs\NETCOLLECT` |
 | Data (projects, collected output, scans, backups, logs) | `%USERPROFILE%\NETCOLLECT` |
-| Saved logins (DPAPI), SSH known_hosts, window profile | `%LOCALAPPDATA%\NETCOLLECT` |
+| Saved logins and vault key, SSH known_hosts, window profile | `%LOCALAPPDATA%\NETCOLLECT` |
 
 Requirements: Windows 10 1809 or newer, the **OpenSSH Client** optional feature (Settings → System → Optional features) and Microsoft Edge (for the app window).
 
@@ -97,7 +101,8 @@ To uninstall, use Settings → Apps → NETCOLLECT. You are asked whether to kee
 
 - All data stays on the PC: configurations, project, logs and scans. There is no telemetry, no cloud service and no internet access.
 - The program talks only to the devices you collect from (SSH), to SNMP/DNS/ICMP during scan and ping, and to its own window on `127.0.0.1`. The window is token-protected and accepts loopback connections only.
-- Passwords for a job are held in memory only. Saved logins are encrypted with DPAPI (current Windows user) and never sent to the page. Passwords are masked in the collected output.
+- Passwords for a job are held in memory only. Saved logins are never sent to the page. Passwords are masked in the collected output.
+- **Local vault (quantum-safe at rest)**: saved logins, the stored running/startup-configs and the raw collect files are encrypted with AES-256-CBC + HMAC-SHA-512 using one random 256-bit key. Only symmetric cryptography is used, which is considered safe against quantum computers. The key is protected by Windows DPAPI (default) or, after you set a vault passphrase on the Credentials page, by the passphrase only (PBKDF2-HMAC-SHA-512, 310 000 rounds) – then no RSA-protected Windows key backup is involved. With a passphrase you unlock once per start; scheduled collects are skipped while locked. Older plain files and DPAPI logins are re-encrypted automatically.
 - The app window uses its own Edge profile, with no sign-in, sync, online spell-check or translation.
 - Collected configurations contain sensitive data (password hashes, SNMP communities). Treat exported projects and reports the same way.
 - This repository contains **no customer data**. The files in `web/samples` are synthetic.
@@ -119,7 +124,7 @@ powershell -ExecutionPolicy Bypass -File tools\build.ps1 -NoSetup # program + pa
 
 | Folder | Content |
 |---|---|
-| `src/` | Windows program (C# 5, .NET Framework 4.x, no external dependencies): tray app, local web server, SSH collector (ConPTY + OpenSSH), scheduler, DPAPI logins |
+| `src/` | Windows program (C# 5, .NET Framework 4.x, no external dependencies): tray app, local web server, SSH collector (ConPTY + OpenSSH), scheduler, local AES-256 vault |
 | `tools/gen_oui.py` | builds the MAC vendor table from the IEEE registry |
 | `web/` | the interface: `parser.js` (vendor output parsers), `app*.js`, `index.src.html`, `build.py` builds one self-contained HTML file; `test.js` parser tests |
 | `installer/` | Inno Setup script |

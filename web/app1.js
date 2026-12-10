@@ -413,6 +413,7 @@ function importText(text, fileName, opts = {}) {
   sw.vendor = d.vendor !== 'unknown' ? d.vendor : (sw.vendor || 'unknown');
   sw.model = d.model || sw.model || '';
   if (sw.stub) { sw.stub = false; if (sw.role === 'other') sw.role = guessRole(sw.hostname); }
+  cfgKeep(sw, d);
   sw.data = d;
   sw.importedAt = new Date().toISOString();
   relink(sid);
@@ -654,8 +655,14 @@ function analyze(sid = site().id, id = curInst()) {
     const twice = Object.values(by).filter(l => l.length > 1);
     if (twice.length) add('warn', `${twice.length} name(s) used by more than one device`, 'These devices have the same hostname. If they are the same switch (e.g. one LLDP-discovered and one collected), delete the extra one or select both in the drawing, right-click and choose Merge; if they are different switches, give them unique hostnames.', { who: twice.flat().map(x => x.id), list: twice.map(l => `${l[0].hostname}: ${l.map(x => (x.ip || 'no IP') + (x.data ? ' (collected)' : x.stub ? ' (LLDP discovered)' : '')).join(', ')}`).join('\n') });
   }
+  // running-config not saved
+  { const us = siteSw(sid).filter(s => typeof cfgState === 'function' && cfgState(s) === 'diff');
+    if (us.length) add('crit', `${us.length} switch(es) with unsaved configuration`, 'The running-config (active, in memory) differs from the startup-config (used after a reboot). The changes are lost if the switch restarts. Check the differences on the device panel, then save on the switch – NETCOLLECT itself never writes anything.',
+      { who: us.map(s => s.id), list: us.map(s => `${s.hostname}: ${s.data.cfgDiff.nRun} new / ${s.data.cfgDiff.nStart} removed line(s)`).join('\n'), fix: us.map(s => `! ${s.hostname}\n${saveCmd(s)}`).join('\n') });
+  }
   // layer 3
   { const L3 = l3Model();
+    if (L3.viaVip.length) add('warn', `${L3.viaVip.length} switch(es) collected through a VRRP/HSRP virtual IP`, 'The virtual IP moves to the other switch on fail-over, so the next collect can reach a different switch under the same name. Set each switch\'s own IP on the Collect page.', { who: L3.viaVip.map(S => S.id), list: L3.viaVip.map(S => S.hostname + '  ' + S.ip).join('\n') });
     for (const d of L3.dupIps) add('crit', `Duplicate IP ${d.ip}${d.vrf ? ' (VRF ' + d.vrf + ')' : ''} on ${d.owners.length} switches`, 'The same IP address is configured on more than one switch – traffic to it goes to whichever answers ARP first. Unless it is the virtual IP of VRRP/HSRP/active-gateway, change one of them.', { who: d.owners.map(o => o.S.id), list: d.owners.map(o => `${o.S.hostname}  ${o.x.name}`).join('\n') });
     const nf = L3.subnets.filter(s => s.noFhrp);
     if (nf.length) add('warn', `${nf.length} subnet(s) have a gateway on 2+ switches without VRRP / HSRP / active-gateway`, 'Several switches have an IP in the same subnet but no shared virtual gateway is configured. Hosts use only one of them as default gateway, so that switch is a single point of failure – or the IPs are left-overs.', { who: [...new Set(nf.flatMap(s => s.gws.map(g => g.S.id)))], list: nf.map(s => `${s.net.padEnd(18)} ${s.gws.map(g => g.S.hostname + ' ' + g.ip).join(', ')}`).join('\n') });
