@@ -309,6 +309,15 @@ async function pollJob() {
     JOB.scanSnap = sr;
     const st = appSettings(), old = new Map((JOB.scan?.siteId === cur.siteId ? JOB.scan.items : []).map(x => [x.ip, x]));
     JOB.scan = { siteId: cur.siteId, live: sr.state === 'running', done: sr.done, total: sr.total, items: (sr.items || []).map(x => old.get(x.ip) ? { ...x, checked: old.get(x.ip).checked, vendor: old.get(x.ip).vendor || x.vendor } : { ...x, checked: !!x.vendor || st.tryUnknown }) };
+    // scan & collect: every switch the scan finds goes into the site's switch list right away, so the list
+    // below grows and shows each one's collection status live
+    if (cur.scanId) {
+      const fresh = JOB.scan.items.filter(x => x.checked && !siteSw(cur.siteId).some(w => w.ip === x.ip));
+      if (fresh.length) {
+        const keep = P.activeSiteId; P.activeSiteId = cur.siteId; addScanned(fresh); P.activeSiteId = keep;
+        if (ui.tab === 'collect' && site().id === cur.siteId) { renderMain(); return; }
+      }
+    }
     if (ui.tab === 'collect' && site().id === cur.siteId) {
       const card = $('#scanCard'), html = scanResultsHtml();
       if (card) { if (card.dataset.n !== String(JOB.scan.items.length) || JOB.scan.live) { const sc = card.querySelector('.tbl-wrap')?.scrollTop || 0; card.outerHTML = html; const c2 = $('#scanCard'); if (c2) { c2.dataset.n = JOB.scan.items.length; const tw = c2.querySelector('.tbl-wrap'); if (tw) tw.scrollTop = sc; bindScanResults(document); } } }
