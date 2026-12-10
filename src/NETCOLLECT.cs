@@ -36,15 +36,15 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyTitle("NETCOLLECT")]
 [assembly: System.Reflection.AssemblyProduct("NETCOLLECT")]
 [assembly: System.Reflection.AssemblyDescription("Read-only network collector and topology viewer")]
-[assembly: System.Reflection.AssemblyVersion("3.21.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("3.21.0.0")]
+[assembly: System.Reflection.AssemblyVersion("3.21.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("3.21.1.0")]
 
 namespace NetCollect
 {
     // ------------------------------------------------------------------ application / tray
     static class App
     {
-        public const string Version = "3.21.0";
+        public const string Version = "3.21.1";
         public static string ProgramDir, DataDir, Token, SshPath, SshVersion = "";
         public static int Port;
         public static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
@@ -815,48 +815,26 @@ namespace NetCollect
             return res.Distinct().ToList();
         }
 
-        static HashSet<string> PingAlive(Job job, List<string> ips, int timeoutMs)
+        const int MaxProbes = 254;
+        static bool Ping1(string ip, int ms)
         {
-            var alive = new HashSet<string>();
-            Jobs.Parallel(ips, 32, ip =>
-            {
-                try { using (var pg = new System.Net.NetworkInformation.Ping()) if (pg.Send(ip, timeoutMs).Status == System.Net.NetworkInformation.IPStatus.Success) lock (alive) alive.Add(ip); }
-                catch { }
-            }, job);
-            return alive;
+            try { using (var pg = new System.Net.NetworkInformation.Ping()) return pg.Send(ip, ms).Status == System.Net.NetworkInformation.IPStatus.Success; }
+            catch { return false; }
         }
-
-        static List<string> Sweep(Job job, List<string> ips, int port, int timeoutMs, int chunkSize = 200, bool progress = true, int staggerMs = 0)
+        /// <summary>1 = port open, -1 = refused (host is there, port closed), 0 = no answer in time</summary>
+        static int Tcp1(string ip, int port, int ms)
         {
-            var open = new List<string>();
-            for (int i = 0; i < ips.Count && !job.Cancel; i += chunkSize)
+            using (var sk = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
             {
-                var chunk = ips.Skip(i).Take(chunkSize).ToList();
-                var socks = new List<Tuple<string, Socket, IAsyncResult>>();
-                foreach (var ip in chunk)
+                try
                 {
-                    try
-                    {
-                        var s = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-                        socks.Add(Tuple.Create(ip, s, s.BeginConnect(IPAddress.Parse(ip), port, null, null)));
-                        if (staggerMs > 0) Thread.Sleep(staggerMs);
-                    }
-                    catch { }
+                    var ar = sk.BeginConnect(IPAddress.Parse(ip), port, null, null);
+                    if (!ar.AsyncWaitHandle.WaitOne(ms)) return 0;
+                    sk.EndConnect(ar); return sk.Connected ? 1 : 0;
                 }
-                DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-                foreach (var t in socks)
-                {
-                    int left = (int)(deadline - DateTime.UtcNow).TotalMilliseconds;
-                    if (left > 0) t.Item3.AsyncWaitHandle.WaitOne(left);
-                }
-                foreach (var t in socks)
-                {
-                    try { if (t.Item3.IsCompleted) { t.Item2.EndConnect(t.Item3); if (t.Item2.Connected) open.Add(t.Item1); } } catch { }
-                    try { t.Item2.Close(); } catch { }
-                }
-                if (progress) lock (job.Lk) job.Done = Math.Min(ips.Count, i + chunk.Count);
+                catch (SocketException e) { return e.SocketErrorCode == SocketError.ConnectionRefused ? -1 : 0; }
+                catch { return 0; }
             }
-            return open;
         }
 
         static Dictionary<string, string> ArpTable()
@@ -995,29 +973,30 @@ namespace NetCollect
             foreach (var n in notes) job.AddLog("Note: " + n);
             if (ips.Count > 65536) { job.AddLog("Too many addresses (" + ips.Count + "). Use smaller ranges."); job.State = "failed"; return; }
             job.Total = ips.Count;
-            job.AddLog("Sweeping " + ips.Count + " address(es) for SSH on TCP/22" + (telnetToo ? " and telnet on TCP/23" : "") + ": 32 at a time - ping first, then SSH with 3 s timeout and a second try (6 s for hosts that answer ping) ...");
+            job.AddLog("Sweeping " + ips.Count + " address(es) for SSH on TCP/22" + (telnetToo ? " and telnet on TCP/23" : "") + ": up to " + MaxProbes + " at a time - ping, then SSH (3 s) with a second try (6 s if it answers ping, else 4 s). A switch is collected as soon as it answers.");
             var arp = ArpTable();
-            int found = 0;
-            for (int c = 0; c < ips.Count && !job.Cancel; c += 32)
+            int found = 0, launched = 0; var arpAge = Stopwatch.StartNew();
+            // every address is probed on its own (up to 254 at once); the first ones start 4 ms apart so ARP is not flooded
+            Jobs.Parallel(ips, MaxProbes, ip =>
             {
-                var chunk = ips.Skip(c).Take(32).ToList();
-                // careful sweep, 32 addresses at a time:
-                // 1. ping them (fills the ARP cache, so the TCP connects that follow are not lost while ARP resolves)
-                var alive = PingAlive(job, chunk, 1500);
-                // 2. TCP/22, 3 s, connects started 10 ms apart
-                var open = Sweep(job, chunk, 22, 3000, 16, false, 10);
-                // 3. a host that answers ping but not yet SSH gets a slow second try (6 s), the rest a second try (4 s)
-                var slow = chunk.Except(open).Where(alive.Contains).ToList();
-                if (slow.Count > 0 && !job.Cancel) open.AddRange(Sweep(job, slow, 22, 6000, 8, false, 20));
-                var again = chunk.Except(open).Except(slow).ToList();
-                if (again.Count > 0 && !job.Cancel) open.AddRange(Sweep(job, again, 22, 4000, 16, false, 10));
-                var tel = new List<string>();
-                if (telnetToo && !job.Cancel) { var rest = chunk.Except(open).ToList(); if (rest.Count > 0) tel = Sweep(job, rest, 23, 3000, 16, false, 10); }
-                lock (job.Lk) job.Done = Math.Min(ips.Count, c + chunk.Count);
-                if (open.Count + tel.Count > 0) { found += open.Count + tel.Count; job.AddLog("found " + string.Join(", ", open.Concat(tel)) + " - identifying" + (onFound != null ? " and collecting" : "")); arp = ArpTable(); }
-                var tlist = new HashSet<string>(tel);
-                Jobs.Parallel(open.Concat(tel).ToList(), 24, ip => Identify(job, ip, community, arp, tlist.Contains(ip), onFound), job);
-            }
+                int n = Interlocked.Increment(ref launched) - 1;
+                if (n < MaxProbes) Thread.Sleep(n * 4);
+                if (job.Cancel) return;
+                bool alive = Ping1(ip, 1000);
+                int r = Tcp1(ip, 22, 3000);
+                if (r == 0 && !job.Cancel) r = Tcp1(ip, 22, alive ? 6000 : 4000);     // timeout: one slower try (refused = no retry)
+                bool tel = false;
+                if (r != 1 && telnetToo && !job.Cancel) tel = Tcp1(ip, 23, 3000) == 1;
+                if (r == 1 || tel)
+                {
+                    Interlocked.Increment(ref found);
+                    lock (arp) { if (!arp.ContainsKey(ip) && arpAge.ElapsedMilliseconds > 1500) { foreach (var kv in ArpTable()) arp[kv.Key] = kv.Value; arpAge.Restart(); } }
+                    job.AddLog("found " + ip + (tel ? " (telnet)" : "") + " - identifying" + (onFound != null ? " and collecting" : ""));
+                    Dictionary<string, string> arpCopy; lock (arp) arpCopy = new Dictionary<string, string>(arp);
+                    Identify(job, ip, community, arpCopy, tel, onFound);
+                }
+                lock (job.Lk) job.Done++;
+            }, job);
             job.AddLog(found + " host(s) answer on SSH" + (telnetToo ? " / telnet" : "") + ".");
             FinishScan(job);
         }
