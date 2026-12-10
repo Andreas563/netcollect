@@ -172,18 +172,17 @@ function renderCollect(pg) {
         <p class="muted" style="font-size:12px;margin-bottom:0">TCP/22 sweep, SSH banner, reverse DNS, ARP MAC vendor and optional SNMP sysName/sysDescr. Results are also saved as CSV in <i>scans</i>.</p>
       </div>
     </div>
-    ${JOB.scan && JOB.scan.siteId === s.id ? scanResultsHtml() : ''}
-    <div class="card" style="margin-top:16px"><div class="row" style="justify-content:space-between"><h3 style="margin:0">3 · Collect from switches in this site</h3>
+    <div class="card" style="margin-top:16px"><div class="row" style="justify-content:space-between"><h3 style="margin:0">3 · Collect from switches in this site <button class="btn sm" id="cAdd" title="Add a switch by hand – e.g. one with another IP or its own login" style="margin-left:6px;font-size:15px;line-height:1;padding:2px 9px">+</button></h3>
       <div class="row"><span class="muted" id="cSum">${sws.length} with IP</span>
       <button class="btn" id="cGo" ${running || !sws.length ? 'disabled' : ''}>Collect selected</button>
       <button class="btn primary" id="cAllBtn" ${running || !sws.length ? 'disabled' : ''} title="All switches with an IP in this site">⟳ Collect all</button>
       <button class="btn danger" id="cCancel" ${running ? '' : 'disabled'}>Cancel</button></div></div>
       ${running && JOB.snap.siteId !== s.id ? `<div class="ins warn" style="margin-top:10px"><div class="tt">A ${JOB.snap.type === 'scan' ? 'scan' : 'collection'} is running for “${esc(P.sites.find(x => x.id === JOB.snap.siteId)?.name || 'another site')}”</div><div class="dd">One job runs at a time. Collect here when it has finished (or cancel it on that site's Collect page).</div></div>` : ''}
       <div id="cProg" style="margin:10px 0 0"></div>
-      <div class="tbl-wrap" style="margin-top:10px;max-height:420px"><table class="t"><thead><tr><th style="width:28px"><input type="checkbox" id="cAll"></th><th>Hostname</th><th>IP</th><th>Vendor</th><th>Login</th><th>Last collected</th><th>Status</th></tr></thead>
+      <div class="tbl-wrap" style="margin-top:10px;max-height:420px"><table class="t"><thead><tr><th style="width:28px"><input type="checkbox" id="cAll"></th><th>Hostname</th><th>IP</th><th>Vendor</th><th>Login</th><th>Last collected</th><th>Status</th><th></th></tr></thead>
       <tbody>${sws.map(x => `<tr><td><input type="checkbox" data-csel="${x.id}" ${ui.collectSel[x.id] !== false ? 'checked' : ''}></td><td>${swLink(x)}${x.stub ? ' <span class="badge">LLDP discovered</span>' : ''}</td><td><input type="text" class="mono" data-cip="${x.id}" value="${esc(x.ip)}" style="width:130px;padding:2px 6px" title="Change the IP to collect this switch on its new address – an IP you type is never replaced by scans or LLDP">${x.ipManual ? ' <span class="badge" title="Set by hand – kept">✎</span>' : ''}</td><td>${x.kind && x.kind !== 'switch' ? `<span class="badge">${esc(x.kind)}</span>` : esc(VENDORS[x.vendor] || 'auto-detect')}</td>
         <td><button class="btn sm ${credFor(x.ip) ? 'on' : ''}" data-clogin="${x.id}" title="Own login for this switch">${credFor(x.ip) ? 'own: ' + esc(credFor(x.ip).user) : 'default'}</button></td>
-        <td>${esc((x.data?.collected || '').replace('T', ' ').slice(0, 16))}</td><td data-cst="${esc(x.ip)}"></td></tr>`).join('') || `<tr><td colspan="7" class="muted" style="padding:16px">No switches with an IP yet – scan a subnet above, add them on the Switches tab, or use the LLDP tab to add neighbours.</td></tr>`}
+        <td>${esc((x.data?.collected || '').replace('T', ' ').slice(0, 16))}</td><td data-cst="${esc(x.ip)}"></td><td><button class="btn sm" data-cone="${x.id}" ${running ? 'disabled' : ''} title="Collect only this switch">Collect</button></td></tr>`).join('') || `<tr><td colspan="8" class="muted" style="padding:16px">No switches with an IP yet – scan a subnet above, add them on the Switches tab, or use the LLDP tab to add neighbours.</td></tr>`}
       </tbody></table></div>
       <details style="margin-top:12px" ${ui.logClosed ?? true ? '' : 'open'} id="cLogBox"><summary style="cursor:pointer;font-weight:600">Job log <span class="muted" style="font-weight:400">– every switch and command, kept for this site</span> <button class="btn sm ghost" id="cLogClear" style="margin-left:8px">Clear log</button></summary><div id="cLog" class="joblog"></div></details>
     </div>
@@ -214,6 +213,8 @@ function renderCollect(pg) {
   $$('input,textarea,select', pg).forEach(el => { if (['cUser', 'cPw', 'cEn', 'cComm', 'cPar', 'cLegacy', 'cTelnet', 'cTryUnknown', 'cNets', 'cSave', 'cSshClient'].includes(el.id)) el.onchange = keep; });
   if ($('#cForget')) $('#cForget').onclick = e => { e.preventDefault(); api('/api/creds', { key: siteLoginKey(s), remove: true }).then(x => { JOB.creds = x; renderMain(); }); };
   $$('[data-csel]', pg).forEach(c => c.onchange = () => { ui.collectSel[c.dataset.csel] = c.checked; });
+  $$('[data-cone]', pg).forEach(b => b.onclick = () => { const x = swById(b.dataset.cone); if (x) startCollect([x]); });
+  $('#cAdd').onclick = () => addSwitchDialog();
   $$('[data-cip]', pg).forEach(inp => inp.onchange = () => { const x = swById(inp.dataset.cip); if (!x) return; if (setIpByHand(x, inp.value)) { save(); toast(inp.value.trim() ? `${esc(x.hostname)} will be collected on ${esc(inp.value.trim())}.` : `${esc(x.hostname)}: IP cleared.`); renderMain(); } else inp.value = x.ip || ''; });
   $('#cAll').onchange = e => { $$('[data-csel]', pg).forEach(c => { c.checked = e.target.checked; ui.collectSel[c.dataset.csel] = c.checked; }); };
   bindGoto(pg);
@@ -311,17 +312,12 @@ async function pollJob() {
     JOB.scan = { siteId: cur.siteId, live: sr.state === 'running', done: sr.done, total: sr.total, items: (sr.items || []).map(x => old.get(x.ip) ? { ...x, checked: old.get(x.ip).checked, vendor: old.get(x.ip).vendor || x.vendor } : { ...x, checked: !!x.vendor || st.tryUnknown }) };
     // scan & collect: every switch the scan finds goes into the site's switch list right away, so the list
     // below grows and shows each one's collection status live
-    if (cur.scanId) {
+    {
       const fresh = JOB.scan.items.filter(x => x.checked && !siteSw(cur.siteId).some(w => w.ip === x.ip));
       if (fresh.length) {
         const keep = P.activeSiteId; P.activeSiteId = cur.siteId; addScanned(fresh); P.activeSiteId = keep;
         if (ui.tab === 'collect' && site().id === cur.siteId) { renderMain(); return; }
       }
-    }
-    if (ui.tab === 'collect' && site().id === cur.siteId) {
-      const card = $('#scanCard'), html = scanResultsHtml();
-      if (card) { if (card.dataset.n !== String(JOB.scan.items.length) || JOB.scan.live) { const sc = card.querySelector('.tbl-wrap')?.scrollTop || 0; card.outerHTML = html; const c2 = $('#scanCard'); if (c2) { c2.dataset.n = JOB.scan.items.length; const tw = c2.querySelector('.tbl-wrap'); if (tw) tw.scrollTop = sc; bindScanResults(document); } } }
-      else if (JOB.scan.items.length) { const prog = $('#cProg'); const holder = prog?.closest('.card'); if (holder) { holder.insertAdjacentHTML('beforebegin', html); bindScanResults(document); } }
     }
   };
   await liveScan();
@@ -356,7 +352,13 @@ function finishJob(r) {
       const list = sel.map(x => siteSw().find(s => s.ip === x.ip)).filter(Boolean);
       P.activeSiteId = cs;
       setTimeout(() => { const keep = P.activeSiteId; P.activeSiteId = cur.siteId; startCollect(list); P.activeSiteId = keep; }, 50);
-    } else toast(`Scan finished: ${r.items.length} SSH host(s), ${n} look like switches.`);
+    } else {
+      const cs = P.activeSiteId; P.activeSiteId = cur.siteId; addScanned(JOB.scan.items.filter(x => x.checked)); P.activeSiteId = cs; save();
+      const other = JOB.scan.items.filter(x => !x.checked);
+      if (other.length) JOB.log.push(`SSH hosts that were not identified as a switch (add one with + if it is): ${other.map(x => x.ip + (x.banner ? ' ' + x.banner : '')).join(', ')}`);
+      toast(`Scan finished: ${n} switch(es) added to the list${other.length ? `, ${other.length} other SSH host(s) – see the job log` : ''}.`);
+      if (ui.tab === 'collect') renderMain();
+    }
   } else {
     if (cur.scanId) api(`/api/job?id=${cur.scanId}&since=0&logSince=0`).then(sr => {
       const st = appSettings();
@@ -700,4 +702,33 @@ async function renderCreds(pg) {
     again();
   });
   $$('[data-cgoto]', pg).forEach(ch => ch.onclick = () => { const s = swById(ch.dataset.cgoto); if (!s) return; P.activeSiteId = s.siteId; go('topology', s.id); });
+}
+
+/** add a switch to this site by hand: IP (or host name), optional name and its own login */
+function addSwitchDialog() {
+  modal({ title: 'Add a switch', width: 520, body: `<p class="muted" style="margin-top:0">For a switch the scan does not find, or one that needs another IP or its own login. The IP you type is kept – scans and LLDP never change it.</p>
+    <div class="form"><label>IP address / host</label><input type="text" id="asIp" class="mono" placeholder="10.0.0.20" autocomplete="off">
+    <label>Name</label><input type="text" id="asName" placeholder="optional – taken from the switch when collected" autocomplete="off">
+    <label>Vendor</label><select id="asVendor"><option value="">detect when collecting</option>${Object.entries(VENDORS).filter(([k]) => k !== 'unknown').map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`).join('')}</select>
+    <label></label><label class="chk"><input type="checkbox" id="asOwn">Own login for this switch</label>
+    <label>Username</label><input type="text" id="asUser" autocomplete="off" disabled>
+    <label>Password</label><input type="password" id="asPw" autocomplete="new-password" disabled>
+    <label>Enable password</label><input type="password" id="asEn" placeholder="only if needed" autocomplete="new-password" disabled></div>`,
+    buttons: [{ label: 'Cancel' }, { label: 'Add', onClick: bg => addSwitchSave(bg, false) }, ...(APP ? [{ label: 'Add & collect', cls: 'primary', onClick: bg => addSwitchSave(bg, true) }] : [])] });
+  setTimeout(() => { const own = $('#asOwn'); if (!own) return; own.onchange = () => ['asUser', 'asPw', 'asEn'].forEach(i => $('#' + i).disabled = !own.checked); $('#asIp').focus(); }, 30);
+}
+function addSwitchSave(bg, collect) {
+  const ip = $('#asIp', bg).value.trim(), name = $('#asName', bg).value.trim(), vendor = $('#asVendor', bg).value;
+  if (!ip || (!isIp(ip) && !/^[A-Za-z0-9][A-Za-z0-9.\-]*$/.test(ip))) { toast('Enter a valid IP address or host name.', { err: true }); return false; }
+  let sw = siteSw().find(x => x.ip === ip);
+  if (!sw) {
+    importHostsCsv(`hostname,ip,vendor\n"${(name || ip).replace(/"/g, '')}","${ip}","${vendor}"`);
+    sw = siteSw().find(x => x.ip === ip);
+  } else { if (name && !sw.data) sw.hostname = name; if (vendor) sw.vendor = vendor; }
+  if (!sw) { toast('Could not add the switch.', { err: true }); return false; }
+  sw.ipManual = true; ui.collectSel[sw.id] = true;
+  const own = $('#asOwn', bg).checked, user = $('#asUser', bg).value.trim(), pw = $('#asPw', bg).value, en = $('#asEn', bg).value;
+  const after = () => { save(); render(); if (collect) setTimeout(() => startCollect([sw]), 100); };
+  if (own && APP && user) api('/api/creds', { key: ip, username: user, password: pw, enable: en, keep: true }).then(x => { JOB.creds = x; toast(`${esc(sw.hostname)} added with its own login.`); after(); }).catch(e => toast(esc(e.message), { err: true }));
+  else { toast(`${esc(sw.hostname)} added.`); after(); }
 }

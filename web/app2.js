@@ -949,7 +949,7 @@ function drawMarquee(d) {
 
 
 /* ---------- table columns: fit their content, and can be dragged wider or narrower ---------- */
-function colKey(t) { const h = [...t.querySelectorAll('tr:first-child > th, thead th')].map(th => th.textContent.trim()).join('|'); return h ? 'cw:' + h.slice(0, 160) : null; }
+function colKey(t) { const h = [...t.querySelectorAll('tr:first-child > th, thead th')].map(th => th.textContent.replace(/\s*[▲▼]\s*$/, '').trim()).join('|'); return h ? 'cw:' + h.slice(0, 160) : null; }
 function colApply(t) {
   const k = colKey(t); if (!k) return;
   const ths = [...t.querySelectorAll('tr:first-child > th, thead th')];
@@ -958,8 +958,44 @@ function colApply(t) {
     th.classList.add('cw');
   });
   t.dataset.cwk = k;
+  try { domSortBind(t); } catch (e) { }
   let st = document.getElementById('cwStyle'); if (!st) { st = document.createElement('style'); st.id = 'cwStyle'; document.head.appendChild(st); }
   const all = setting('colW', {}); st.textContent = Object.entries(all).map(([kk, ww]) => Object.entries(ww).map(([i, px]) => `[data-cwk="${CSS.escape(kk)}"] tr > :nth-child(${+i + 1}){width:${px}px;min-width:${px}px;max-width:${px}px;overflow:hidden;text-overflow:ellipsis}`).join('')).join('');
+}
+/* any other table: click a column header to sort by it (▲ / ▼), remembered per table; IPs sort as numbers */
+function domSortVal(td) {
+  if (!td) return '';
+  const inp = td.querySelector('input[type=text], select'); const t = (inp ? inp.value : td.textContent).trim();
+  const ip = t.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)(?:\/(\d+))?/);
+  if (ip) return [0, ((+ip[1] * 256 + +ip[2]) * 256 + +ip[3]) * 256 + +ip[4] + (+ip[5] || 0) / 100];
+  const n = t.replace(/[\s,]/g, '').match(/^-?\d+(\.\d+)?$/); if (n) return [0, parseFloat(n[0])];
+  return [1, t.toLowerCase()];
+}
+function domSortApply(t) {
+  const k = colKey(t), st = (ui.domSort ||= {})[k];
+  const ths = [...t.querySelectorAll('thead th, tr:first-child > th')];
+  ths.forEach((th, i) => { th.querySelector('.sarrow')?.remove(); if (st && st.i === i) th.insertAdjacentHTML('beforeend', `<span class="sarrow">${st.dir > 0 ? ' ▲' : ' ▼'}</span>`); });
+  if (!st) return;
+  const tb = t.tBodies[0]; if (!tb) return;
+  const rows = [...tb.rows].filter(r => !r.querySelector('td[colspan]'));
+  if (rows.length < 2) return;
+  rows.sort((a, b) => { const x = domSortVal(a.cells[st.i]), y = domSortVal(b.cells[st.i]); return (x[0] - y[0] || (x[0] === 0 ? x[1] - y[1] : String(x[1]).localeCompare(String(y[1]), undefined, { numeric: true }))) * st.dir; });
+  for (const r of rows) tb.appendChild(r);
+}
+function domSortBind(t) {
+  if (t.dataset.dsort || t.querySelector('th[data-sk]') || t.dataset.nosort !== undefined) return;
+  t.dataset.dsort = '1';
+  const ths = [...t.querySelectorAll('thead th, tr:first-child > th')];
+  ths.forEach((th, i) => {
+    if (!th.textContent.trim() || th.querySelector('input')) return;
+    th.classList.add('dsort');
+    th.addEventListener('click', e => {
+      if (e.target.closest('.colgrip, input, button, a')) return;
+      const k = colKey(t), cur = (ui.domSort ||= {})[k];
+      ui.domSort[k] = { i, dir: cur && cur.i === i ? -cur.dir : 1 }; domSortApply(t);
+    });
+  });
+  domSortApply(t);
 }
 function colGrips(root) { (root || document).querySelectorAll('table.ptbl, table.t').forEach(colApply); }
 document.addEventListener('mousedown', e => {
