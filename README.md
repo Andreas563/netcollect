@@ -7,6 +7,10 @@ Spanning tree, LLDP, interfaces, time/NTP and reachability. Everything stays on 
 
 ---
 
+> **NETCOLLECT 3.x is retired.** Use **[NETCOLLECT Desktop](https://github.com/Andreas563/netcollect-desktop)** (4.x) instead; it has every feature of 3.21.1 and more. On its first start it copies the 3.x project, vault key and saved logins from `%USERPROFILE%\NETCOLLECT` and `%LOCALAPPDATA%\NETCOLLECT`.
+> The 3.x builds (releases) have been removed and nothing is built here any more. The source stays for reference; every version can still be checked out from its `v3.*` tag.
+
+
 ## What it does
 
 - **Collects** from switches over SSH with the Windows built-in OpenSSH client. It runs **read-only** `show`/`get` commands only. A guard inside the program blocks anything else before it reaches the session.
